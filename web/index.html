@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#08090b">
+<meta name="theme-color" content="#050506">
 <title>Roman: develop a space photo</title>
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="tokens.css">
@@ -11,134 +11,127 @@
 </head>
 <body>
 <div id="app">
-  <header class="bar top">
-    <div class="brand">
-      <span class="mark" aria-hidden="true"></span>
-      <span class="word">ROMAN</span>
-      <span class="crumb" id="crumb">no data loaded</span>
+  <section id="stage" aria-label="Image">
+    <canvas id="gl" tabindex="0" aria-label="Image: drag to pan, scroll or pinch to zoom"></canvas>
+    <div id="frame" hidden aria-hidden="true"><span id="frameLabel" class="num"></span></div>
+    <div id="loader" hidden>
+      <div id="loaderStage">…</div>
+      <div class="meter"><div id="loaderBar"></div></div>
+      <div id="loaderNum" class="num">0</div>
     </div>
-    <div class="seg" role="tablist" aria-label="Mode">
-      <button role="tab" data-mode="guided" aria-selected="true" title="Guided (G)">Guided</button>
-      <button role="tab" data-mode="geek" aria-selected="false" title="Geek (G)">Geek</button>
+    <div id="empty" hidden><p>nothing loaded</p><button class="text accent" data-open-picker>choose data →</button></div>
+    <div id="compareTag" hidden>auto</div>
+  </section>
+
+  <header id="top">
+    <div class="ident">
+      <span class="word">roman</span>
+      <span class="title" id="title">—</span>
+      <span class="synth" id="synth" hidden>synthetic data · not a real observation</span>
     </div>
-    <div class="actions">
-      <button id="btnData" title="Pick data (D)">Data</button>
-      <button id="btnShare" title="Copy a link with this exact recipe (S)">Share</button>
-      <button id="btnExport" class="primary" title="Export full-resolution PNG (E)">Export</button>
-    </div>
+    <nav class="acts">
+      <button class="text" id="btnData" title="Pick data (D)">data</button>
+      <button class="text" id="btnShare" title="Copy a link to this exact image (S)">share</button>
+      <button class="text accent" id="btnExport" title="Export full-resolution 16-bit PNG (E)">export ↓</button>
+    </nav>
   </header>
 
-  <main>
-    <section id="stage" aria-label="Image">
-      <canvas id="gl" tabindex="0" aria-label="Image viewer: drag to pan, scroll or pinch to zoom"></canvas>
-      <div id="synthBadge" class="badge warn" hidden>SYNTHETIC DATA · not a real observation</div>
-      <div id="loader" hidden>
-        <div class="loader-stage" id="loaderStage">…</div>
-        <div class="meter"><div id="loaderBar"></div></div>
-        <div class="loader-num" id="loaderNum">0%</div>
-      </div>
-      <div id="empty" class="empty" hidden>
-        <p>Pick a dataset to develop.</p>
-        <button class="primary" data-open-picker>Choose data</button>
-      </div>
-      <div class="zoomctl" aria-label="Zoom">
-        <button id="zOut" title="Zoom out (−)">−</button>
-        <button id="zFit" class="num" title="Fit (F) · 1:1 (1)">FIT</button>
-        <button id="zIn" title="Zoom in (+)">+</button>
-      </div>
-    </section>
+  <aside id="panel" aria-label="Controls">
+    <div class="modes" role="tablist" aria-label="Mode">
+      <button role="tab" data-mode="guided" aria-selected="true" title="Guided (G)">guided</button><span class="slash">/</span><button role="tab" data-mode="geek" aria-selected="false" title="Geek (G)">geek</button>
+    </div>
 
-    <aside id="panel" aria-label="Controls">
-      <div class="grab" aria-hidden="true"></div>
-
-      <div id="guided" class="mode">
-        <div class="ctl" data-k="brightness">
-          <div class="row"><label for="cBright">Brightness</label><output class="num" id="oBright"></output></div>
-          <input type="range" id="cBright" min="-2" max="2" step="0.01">
-          <p class="why">Scales the light before the stretch. In photo terms, exposure in stops.</p>
-        </div>
-        <div class="ctl" data-k="contrast">
-          <div class="row"><label for="cContrast">Contrast</label><output class="num" id="oContrast"></output></div>
-          <input type="range" id="cContrast" min="-1" max="1" step="0.01">
-          <p class="why">How hard faint light is lifted. Lower shows more faint gas, but also more noise.</p>
-        </div>
-        <div class="ctl">
-          <div class="row"><label>Color mood</label><output class="num" id="oMood"></output></div>
-          <div class="chips" id="moods"></div>
-          <p class="why" id="moodWhy">Roman sees infrared. Each filter gets a color by wavelength: shortest blue, longest red.</p>
-        </div>
-        <div class="ctl">
-          <div class="row"><label for="cStars">Star size</label><output class="num" id="oStars"></output></div>
-          <input type="range" id="cStars" min="0" max="1" step="0.01">
-          <p class="why">Rolls off the brightest light so stars stay small and keep their color instead of blooming white.</p>
-        </div>
-        <div class="ctl">
-          <div class="row"><label for="cNoise">Noise cleanup</label><output class="num" id="oNoise"></output></div>
-          <input type="range" id="cNoise" min="0" max="1" step="0.01">
-          <p class="why">Smooths grain only where there is no real signal. Stars and edges are left alone.</p>
-        </div>
-        <button class="ghost wide" id="btnAuto" title="Reset to auto (R)">Reset to auto</button>
+    <div id="guided" class="mode">
+      <h4>light</h4>
+      <div class="pad" id="pad" tabindex="0" role="slider" aria-label="Light: exposure up and down, contrast left and right"
+           data-why="One gesture for light. Up/down: exposure. Left/right: contrast. Left lifts faint gas, right keeps the sky darker. Double-click resets.">
+        <svg viewBox="0 0 200 120" preserveAspectRatio="none"></svg>
+        <div class="pad-read num"><span><i>ε</i> <b id="padE"></b></span><span><i>β</i> <b id="padB"></b></span></div>
       </div>
 
-      <div id="geek" class="mode" hidden>
-        <h3>Channels <span class="dim">filter → color, black / white</span></h3>
-        <div id="chans"></div>
-        <h3>Stretch</h3>
-        <div class="grid2">
-          <label for="gStretch">Function</label>
-          <select id="gStretch"><option value="asinh">asinh</option><option value="log">log</option><option value="sqrt">sqrt</option><option value="linear">linear</option></select>
-          <label for="gSoft">Softening β</label><input id="gSoft" class="num" type="number" step="any" min="0">
-          <label for="gPreserve">Color-preserving</label><input id="gPreserve" type="checkbox">
-          <label for="gSat">Saturation</label><input id="gSat" class="num" type="number" step="0.05" min="0" max="4">
-          <label for="gExpo">Exposure (stops)</label><input id="gExpo" class="num" type="number" step="0.05">
-          <label for="gHL">Highlights</label><input id="gHL" class="num" type="number" step="0.05" min="0" max="1">
-          <label for="gDn">Denoise</label><input id="gDn" class="num" type="number" step="0.05" min="0" max="1">
-        </div>
-        <svg id="curve" viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="Stretch curve"></svg>
-        <h3>Pipeline <span class="dim">in order · click to toggle</span></h3>
-        <ol id="stages" class="stages"></ol>
-        <h3>Frame</h3>
-        <dl id="frameInfo" class="kv"></dl>
+      <h4>spectrum</h4>
+      <div class="ribbon" id="ribbon" data-why="Roman sees infrared, which has no color. Each filter is a node on the color line. Drag a node to give that filter a different color.">
+        <svg viewBox="0 0 200 44" preserveAspectRatio="none" aria-label="Filter colors"></svg>
       </div>
-    </aside>
-  </main>
+      <div class="moods" id="moods"></div>
+      <div class="sl" data-k="shift" data-why="Rotates every filter's color around the color wheel together. The structure stays, the palette changes."><label><i>Δh</i> shift</label><input type="range" min="-180" max="180" step="1"><output class="num"></output></div>
+      <div class="sl" data-k="sat" data-why="How strong the colors are. 0 is pure brightness, no color."><label><i>χ</i> chroma</label><input type="range" min="0" max="2.5" step="0.01"><output class="num"></output></div>
 
-  <footer class="bar status">
-    <span id="credit" class="credit">Credit: NASA, STScI</span>
-    <span id="readout" class="num readout">—</span>
-    <span class="spacer"></span>
-    <button id="btnUndo" class="link" disabled title="Undo (⌘Z)">Undo</button>
-    <span id="perf" class="num dim" title="GPU time per frame (CPU time if the GPU timer is unavailable)">—</span>
-    <span id="zoomPct" class="num">—</span>
-    <button id="btnKeys" class="link" title="Shortcuts (?)">?</button>
+      <h4>form</h4>
+      <div class="sl" data-k="hl" data-why="Rolls off the brightest light so stars stay small and keep their color instead of turning into white discs."><label><i>κ</i> stars</label><input type="range" min="0" max="1" step="0.01"><output class="num"></output></div>
+      <div class="sl" data-k="sh" data-why="Bends the tone curve: lifts (or sinks) faint light without moving black or white."><label><i>γ</i> shadows</label><input type="range" min="-1" max="1" step="0.01"><output class="num"></output></div>
+      <div class="sl" data-k="dn" data-why="Smooths grain only where there is no real signal. Stars and edges are left alone."><label><i>σ</i> noise</label><input type="range" min="0" max="1" step="0.01"><output class="num"></output></div>
+      <div class="sl" data-k="vig" data-why="Darkens toward the corners of the frame and pulls the eye inward. A photographic choice, not data."><label><i>ν</i> vignette</label><input type="range" min="0" max="1" step="0.01"><output class="num"></output></div>
+
+      <h4>frame</h4>
+      <div class="aspects" id="aspects" data-why="Pick a shape, then pan and zoom the image under the frame. Export uses exactly this crop."></div>
+
+      <div class="row-acts">
+        <button class="text" id="btnSurprise" title="Random palette (X)">⁂ surprise</button>
+        <button class="text" id="btnAuto" title="Reset to auto (R)">↺ auto</button>
+      </div>
+    </div>
+
+    <div id="geek" class="mode" hidden>
+      <h4>pipeline <span>click a line to toggle</span></h4>
+      <ol class="eqs" id="eqs"></ol>
+      <h4>stretch</h4>
+      <svg id="curve" viewBox="0 0 100 60" preserveAspectRatio="none" aria-label="Stretch curve"></svg>
+      <div class="params">
+        <label>f</label><select id="gStretch"><option value="asinh">asinh</option><option value="log">log</option><option value="sqrt">sqrt</option><option value="linear">linear</option></select>
+        <label title="color-preserving stretch (Lupton et al. 2004)">ratio</label><input id="gPreserve" type="checkbox">
+      </div>
+      <div class="params" id="gNums"></div>
+      <h4>channels <span>drag on a histogram</span></h4>
+      <div id="chans"></div>
+      <h4>frame</h4>
+      <dl id="frameInfo" class="kv"></dl>
+    </div>
+
+    <p id="caption" class="caption"></p>
+  </aside>
+
+  <footer id="foot">
+    <span id="credit" class="credit"></span>
+    <span id="coords" class="coords num"></span>
+    <span class="foot-r">
+      <button class="text" id="btnUndo" hidden title="Undo (⌘Z)">undo</button>
+      <button class="text" id="btnCompare" title="Hold to compare with auto (\)">compare</button>
+      <span id="perf" class="num"></span>
+      <button class="text num" id="zoomPct" title="Fit (F) · 1:1 (1)">—</button>
+      <button class="text" id="btnKeys" title="Shortcuts (?)">?</button>
+    </span>
   </footer>
 </div>
 
-<div id="picker" class="drawer" hidden role="dialog" aria-label="Choose data">
-  <div class="drawer-head"><h2>Data</h2><button class="link" data-close title="Close (Esc)">Close</button></div>
+<div id="picker" class="sheet" hidden role="dialog" aria-label="Choose data">
+  <div class="sheet-head"><h2>data</h2><button class="text" data-close>close · esc</button></div>
   <div class="picker-body">
     <ol id="dsList" class="dslist"></ol>
     <div id="dsDetail" class="dsdetail"></div>
   </div>
 </div>
 
-<div id="keys" class="drawer narrow" hidden role="dialog" aria-label="Shortcuts">
-  <div class="drawer-head"><h2>Shortcuts</h2><button class="link" data-close>Close</button></div>
+<div id="keys" class="sheet narrow" hidden role="dialog" aria-label="Shortcuts">
+  <div class="sheet-head"><h2>keys</h2><button class="text" data-close>close · esc</button></div>
   <dl class="kv keys">
-    <dt>G</dt><dd>Guided / Geek</dd>
-    <dt>D</dt><dd>Pick data</dd>
-    <dt>E</dt><dd>Export 16-bit PNG</dd>
-    <dt>S</dt><dd>Copy share link</dd>
-    <dt>R</dt><dd>Reset to auto</dd>
-    <dt>M</dt><dd>Next color mood</dd>
-    <dt>[ ]</dt><dd>Brightness down / up</dd>
-    <dt>F · 1</dt><dd>Fit · 1:1 pixels</dd>
-    <dt>+ −</dt><dd>Zoom</dd>
-    <dt>← ↑ → ↓</dt><dd>Pan</dd>
-    <dt>H</dt><dd>Hide interface</dd>
-    <dt>⌘Z ⇧⌘Z</dt><dd>Undo / redo</dd>
-    <dt>Esc</dt><dd>Close panel</dd>
+    <dt>G</dt><dd>guided / geek</dd>
+    <dt>D</dt><dd>pick data</dd>
+    <dt>E</dt><dd>export 16-bit PNG</dd>
+    <dt>S</dt><dd>copy share link</dd>
+    <dt>R</dt><dd>reset to auto</dd>
+    <dt>X</dt><dd>surprise palette</dd>
+    <dt>M</dt><dd>next mood</dd>
+    <dt>\ (hold)</dt><dd>compare with auto</dd>
+    <dt>[ ]</dt><dd>exposure − / +</dd>
+    <dt>F · 1</dt><dd>fit · 1:1 pixels</dd>
+    <dt>+ −</dt><dd>zoom</dd>
+    <dt>← ↑ → ↓</dt><dd>pan</dd>
+    <dt>H</dt><dd>hide interface</dd>
+    <dt>⌘Z ⇧⌘Z</dt><dd>undo / redo</dd>
+    <dt>Esc</dt><dd>close</dd>
   </dl>
+  <button class="text accent" id="btnReplay">replay intro</button>
 </div>
 
 <div id="toast" role="status" aria-live="polite"></div>

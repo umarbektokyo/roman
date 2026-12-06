@@ -165,3 +165,64 @@ func parallelRows(h int, fn func(y int)) {
 	}
 	wg.Wait()
 }
+
+// Q8 describes the 8-bit tile coding of one channel, in raw units:
+// code 0 = no data; code c in 1..255 means v = Lo + K·sinh((c-1)/254 · A).
+// asinh companding puts most codes near the sky, where the noise lives: the
+// step there is ≈0.3σ, so quantization noise (step/√12 ≈ 0.08σ) adds well
+// under 1% to the noise. Bright cores get ~4% relative steps, which the
+// display stretch compresses anyway.
+type Q8 struct {
+	Lo float64 `json:"lo"`
+	K  float64 `json:"k"`
+	A  float64 `json:"a"`
+}
+
+// Q8For picks the coding from channel statistics.
+func Q8For(st Stats) Q8 {
+	lo := st.Median - 6*st.Sigma
+	k := math.Max(st.Sigma, 1e-12)
+	hi := math.Max(st.Max, lo+k)
+	return Q8{Lo: lo, K: k, A: math.Asinh((hi - lo) / k)}
+}
+
+// Encode maps a value to its code (never 0 for real values).
+func (q Q8) Encode(v float32) uint8 {
+	if v != v {
+		return 0
+	}
+	u := math.Asinh(math.Max(float64(v)-q.Lo, 0)/q.K) / q.A
+	return uint8(1 + math.Round(math.Min(math.Max(u, 0), 1)*254))
+}
+
+// Decode is the inverse (what the shader does).
+func (q Q8) Decode(c uint8) float64 {
+	if c == 0 {
+		return math.NaN()
+	}
+	return q.Lo + q.K*math.Sinh(float64(c-1)/254*q.A)
+}
+
+// Tile8 is Tile in 8-bit asinh coding: C × TileSize × TileSize bytes.
+func (py *Pyramid) Tile8(z, tx, ty int, qs []Q8) []byte {
+	l := py.Levels[z]
+	n := TileSize * TileSize
+	out := make([]byte, n*len(l.Chan))
+	for c, src := range l.Chan {
+		base := n * c
+		for y := range TileSize {
+			sy := ty*TileSize + y
+			if sy >= l.H {
+				break
+			}
+			for x := range TileSize {
+				sx := tx*TileSize + x
+				if sx >= l.W {
+					break
+				}
+				out[base+y*TileSize+x] = qs[c].Encode(src[sy*l.W+sx])
+			}
+		}
+	}
+	return out
+}

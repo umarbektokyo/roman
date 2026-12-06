@@ -92,6 +92,24 @@ func TestFillHoles(t *testing.T) {
 	}
 }
 
+func TestFrameClamp(t *testing.T) {
+	cases := []struct {
+		crop *[4]float64
+		want [4]int
+	}{
+		{nil, [4]int{0, 0, 100, 50}},
+		{&[4]float64{10, 5, 20, 10}, [4]int{10, 5, 20, 10}},
+		{&[4]float64{-30, -30, 500, 500}, [4]int{0, 0, 100, 50}},
+		{&[4]float64{99.6, 49.6, 0, 0}, [4]int{99, 49, 1, 1}},
+	}
+	for _, c := range cases {
+		x, y, w, h := Params{Crop: c.crop}.Frame(100, 50)
+		if [4]int{x, y, w, h} != c.want {
+			t.Errorf("%v: got %v want %v", c.crop, [4]int{x, y, w, h}, c.want)
+		}
+	}
+}
+
 func TestFloat16(t *testing.T) {
 	for _, f := range []float32{0, 1, -2.5, 65504, 0.1, 6.1e-5, 3e-7, 1000.5} {
 		g := HalfToFloat(Float16(f))
@@ -157,6 +175,22 @@ func TestGolden(t *testing.T) {
 	}
 	compare(t, path, buf.Bytes())
 
+	// creative controls: crop, vignette, shadows
+	cp := par
+	cp.Crop = &[4]float64{40, 20, 200, 90}
+	cp.Vignette, cp.Shadows = 0.6, 0.5
+	img = Render(p, cp)
+	if img.W != 200 || img.H != 90 {
+		t.Fatalf("crop size %dx%d", img.W, img.H)
+	}
+	buf.Reset()
+	export.PNG(&buf, export.RGB{W: img.W, H: img.H, Pix: img.Pix}, 8, nil)
+	path = "testdata/golden_creative.png"
+	if *update {
+		os.WriteFile(path, buf.Bytes(), 0o644)
+	}
+	compare(t, path, buf.Bytes())
+
 	// every stage off except stretch, mono: catches stage wiring mistakes
 	par.Stages = Stages{Stretch: true}
 	img = Render(p, par)
@@ -198,5 +232,29 @@ func compare(t *testing.T, path string, got []byte) {
 	}
 	if float64(bad) > 0.001*float64(total) {
 		t.Fatalf("%s: %d values differ by more than 2/255", path, bad)
+	}
+}
+
+func TestQ8(t *testing.T) {
+	st := Stats{Median: 0.5, Sigma: 0.1, Max: 5000}
+	q := Q8For(st)
+	if q.Encode(float32(math.NaN())) != 0 || q.Encode(-100) != 1 || q.Encode(1e9) != 255 {
+		t.Fatal("ends")
+	}
+	// around the sky (median ± 5σ): steps well under the noise
+	for _, v := range []float64{0, 0.5, 1} {
+		c := q.Encode(float32(v))
+		step := q.Decode(c+1) - q.Decode(c)
+		if step > 0.6*st.Sigma {
+			t.Errorf("step at %v is %v (σ=%v)", v, step, st.Sigma)
+		}
+		if math.Abs(q.Decode(c)-v) > step {
+			t.Errorf("round trip %v -> %v", v, q.Decode(c))
+		}
+	}
+	// bright: relative step under ~5%
+	c := q.Encode(1000)
+	if r := (q.Decode(c+1) - q.Decode(c)) / 1000; r > 0.05 {
+		t.Errorf("relative step at 1000: %v", r)
 	}
 }

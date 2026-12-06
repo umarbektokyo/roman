@@ -72,6 +72,9 @@ func TestAPI(t *testing.T) {
 	if len(tile) != 2*pipeline.TileSize*pipeline.TileSize*4 {
 		t.Fatalf("tile %d bytes", len(tile))
 	}
+	if t8 := get(t, ts.URL+"/api/tile/"+info.Key+"/0/0/0?q=8"); len(t8) != pipeline.TileSize*pipeline.TileSize*4 || len(info.Q8) != 4 {
+		t.Fatalf("q8 tile %d bytes, %d codings", len(t8), len(info.Q8))
+	}
 	if r, _ := http.Get(ts.URL + "/api/tile/" + info.Key + "/0/9/9"); r.StatusCode != 404 {
 		t.Fatalf("out of range tile: %d", r.StatusCode)
 	}

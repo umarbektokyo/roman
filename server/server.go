@@ -3,7 +3,7 @@
 //	GET  /api/datasets                  []Dataset
 //	GET  /api/datasets/{id}/regions     []Region
 //	GET  /api/load?dataset=&region=     SSE: "progress" {frac,stage}… then "ready" FrameInfo or "fail" {error}
-//	GET  /api/tile/{key}/{z}/{x}/{y}    float16 tile, channel-major (see pipeline.Tile)
+//	GET  /api/tile/{key}/{z}/{x}/{y}    float16 tile, channel-major (see pipeline.Tile); ?q=8 for 8-bit (pipeline.Tile8)
 //	GET  /api/pixel/{key}?x=&y=         raw and calibrated values + RA/Dec
 //	POST /api/export/{key}?bits=16      body: pipeline.Params → PNG with credit metadata
 package server
@@ -49,6 +49,7 @@ type entry struct {
 	prep    *pipeline.Prepared
 	pyr     *pipeline.Pyramid
 	scales  []float64
+	q8      []pipeline.Q8
 	touched time.Time
 }
 
@@ -74,6 +75,7 @@ type FrameInfo struct {
 	Levels       []LevelInfo        `json:"levels"`
 	TileSize     int                `json:"tileSize"`
 	Scales       []float64          `json:"scales"`
+	Q8           []pipeline.Q8      `json:"q8"` // 8-bit tile coding per channel (raw units)
 	WCS          *wcs.TAN           `json:"wcs,omitempty"`
 	Prestretched bool               `json:"prestretched"`
 	Notes        []string           `json:"notes"`
@@ -232,11 +234,13 @@ func (s *Server) run(k, ds, rg string, j *job) {
 	py := pipeline.BuildPyramid(p)
 	t3 := time.Now()
 	scales := make([]float64, len(p.Stats))
+	q8 := make([]pipeline.Q8, len(p.Stats))
 	for i, st := range p.Stats {
 		scales[i] = st.Scale
+		q8[i] = pipeline.Q8For(st)
 	}
 	info := FrameInfo{Key: k, Dataset: fr.Dataset, Region: fr.Region, W: fr.W, H: fr.H, Channels: fr.Channels,
-		Stats: p.Stats, Auto: pipeline.Auto(p), TileSize: pipeline.TileSize, Scales: scales, WCS: fr.WCS,
+		Stats: p.Stats, Auto: pipeline.Auto(p), TileSize: pipeline.TileSize, Scales: scales, Q8: q8, WCS: fr.WCS,
 		Prestretched: fr.Prestretched, Notes: fr.Notes, Moods: color.Moods,
 		Timing: map[string]float64{"fetch": ms(t1.Sub(t0)), "prepare": ms(t2.Sub(t1)), "pyramid": ms(t3.Sub(t2))}}
 	if info.Notes == nil {
@@ -246,7 +250,7 @@ func (s *Server) run(k, ds, rg string, j *job) {
 		info.Levels = append(info.Levels, LevelInfo{l.Z, l.W, l.H})
 	}
 	s.mu.Lock()
-	s.frames[k] = &entry{info: info, prep: p, pyr: py, scales: scales, touched: time.Now()}
+	s.frames[k] = &entry{info: info, prep: p, pyr: py, scales: scales, q8: q8, touched: time.Now()}
 	for len(s.frames) > s.keep { // evict least recently used
 		var oldK string
 		var old time.Time
@@ -292,7 +296,12 @@ func (s *Server) tile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "tile out of range", 404)
 		return
 	}
-	b := e.pyr.Tile(z, x, y, e.scales)
+	var b []byte
+	if r.URL.Query().Get("q") == "8" {
+		b = e.pyr.Tile8(z, x, y, e.q8)
+	} else {
+		b = e.pyr.Tile(z, x, y, e.scales)
+	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
 	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {

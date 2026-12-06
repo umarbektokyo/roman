@@ -53,7 +53,11 @@ Shader stages, in order (mirrored in `core/pipeline.Render`):
 4. Compose: `rgb = Σ_c weight_c · v_c` (filter→color by wavelength).
 5. Stretch: asinh (default), log, sqrt or linear. Either color-preserving (Lupton et al. 2004: stretch intensity, keep ratios) or per channel.
 6. Saturation around Rec. 709 luminance.
-7. Highlight roll-off (soft knee on the max component), then scale down instead of clipping so bright stars keep their color.
+7. Shadows: `y += γ·0.9·y(1−y)²` per component (lifts or sinks faint light; black and white stay put).
+8. Highlight roll-off (soft knee on the max component), then scale down instead of clipping so bright stars keep their color.
+9. Vignette: `· (1 − ν·smoothstep(0.25, 1, r))`, with r measured in the crop frame, not the whole image.
+
+The crop (`Params.crop`, image px) only changes what Go renders and where the vignette sits; the GPU always draws the whole visible view.
 
 Gaps are not NaN in tiles but a sentinel (−65504), because fast-math shader compilers may drop `isnan()`.
 
@@ -69,7 +73,7 @@ Gaps are not NaN in tiles but a sentinel (−65504), because fast-math shader co
 | M5 picker + progress + cache | done. SSE progress, detector footprint map, in-memory cache of the last 3 regions. No disk tile cache yet. |
 | M6 geek mode | mostly done: histograms with draggable black/white, stretch curve, stage toggles, pixel readout with RA/Dec. |
 | M7 export + recipe | done: 8/16-bit PNG with credit, disclaimer, recipe and WCS text chunks; recipe in URL fragment. No TIFF. |
-| M8 intro + polish | partial: a 1.6 s "develop" tween on each load (skipped for reduced motion). The cinematic first-open intro is not built. |
+| M8 intro + polish | done: a first-open intro (~15 s, skippable, never with reduced motion) develops the real frame: raw linear → asinh with live β → filters arrive one by one in color → hand-off. Replay from the keys sheet. UI redesigned: full-bleed image, floating hairline panel, math notation, light pad, spectrum ribbon, frame/crop, surprise palette, hold-to-compare, shadows, vignette. |
 | M9 real data | image adapter done (tested only on our own PNG). ASDF adapter untested on real Roman files. No MAST adapter. |
 
 ## Open questions and risks
@@ -80,6 +84,6 @@ Gaps are not NaN in tiles but a sentinel (−65504), because fast-math shader co
 - Mobile GPU: R16F textures are filterable in WebGL2 core, so no extension is needed. Many tiles × 8 channels can exhaust memory, so the tile cache is LRU and capped.
 - The real WFI is 18 × 4088². A full mosaic at 4 filters is ~2.4 GB of float32, so the server must prepare tiles in a streaming way per detector. Synthetic uses a 3×2 layout of 1024² detectors so it runs everywhere.
 
-- Tiles are float16 at ~1.8 MB each (gzip barely helps on noise). Fit-to-screen needs about 3 tiles, so ~5 MB before first sharp paint. Fine locally; on mobile data an 8-bit asinh-pre-stretched preview level would cut this ~4×.
+- Tiles are float16 at ~1.88 MB each gzipped (gzip barely helps on noise). Phones, save-data and 2g/3g links get 8-bit asinh-companded tiles instead (`?q=8`; code 0 = gap, step ≈0.3σ at the sky): 0.41–0.51 MB per full tile, 3.7–4.6× smaller. Force either with `?q=8` / `?q=16` on the page URL. GPU↔Go parity with q8 tiles, shadows, vignette and crop: mean 0.62/255, max 7/255.
 - Phones: layout checked at 375 px in Chromium (no horizontal overflow). **Not checked in WebKit/iOS Safari** (needs a full Xcode install for the simulator). Pinch is implemented with pointer events but untested on a real touch screen.
 - L2 files from different filters are different exposures with different pointings. Real multi-filter color from L2 needs resampling onto a common grid. Our mosaic placement only shifts (no rotation or distortion). L3 coadds are the realistic path to color.

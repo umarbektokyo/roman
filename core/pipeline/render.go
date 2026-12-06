@@ -27,7 +27,25 @@ type Params struct {
 	Highlights float64         `json:"hl"`   // 0..1 star/highlight softening
 	Saturation float64         `json:"sat"`  // 1 = unchanged
 	Denoise    float64         `json:"dn"`   // 0..1
-	Stages     Stages          `json:"stg"`
+	Shadows    float64         `json:"sh"`   // -1..1: lift (+) or sink (-) faint light after the stretch
+	Vignette   float64         `json:"vig"`  // 0..1: darken toward the frame's corners
+	// Crop is the output frame in full-res image px (x, y, w, h). nil = whole image.
+	// The vignette is centered on it.
+	Crop   *[4]float64 `json:"crop,omitempty"`
+	Stages Stages      `json:"stg"`
+}
+
+// Frame returns the output rectangle in whole pixels, clamped to the image.
+func (p Params) Frame(W, H int) (x0, y0, w, h int) {
+	if p.Crop == nil {
+		return 0, 0, W, H
+	}
+	c := *p.Crop
+	x0 = min(max(int(math.Round(c[0])), 0), W-1)
+	y0 = min(max(int(math.Round(c[1])), 0), H-1)
+	x1 := min(max(int(math.Round(c[0]+c[2])), x0+1), W)
+	y1 := min(max(int(math.Round(c[1]+c[3])), y0+1), H)
+	return x0, y0, x1 - x0, y1 - y0
 }
 
 // Stages switches pipeline steps on and off (geek mode).
@@ -134,7 +152,7 @@ func StretchFn(kind string, x, soft float64) float64 {
 	}
 }
 
-// Image is linear-light-free display RGB in [0,1], row-major, 3 floats per pixel.
+// Image is display RGB in [0,1], row-major, 3 floats per pixel.
 type Image struct {
 	W, H int
 	Pix  []float32
@@ -146,7 +164,9 @@ func Render(p *Prepared, par Params) *Image {
 	fr := p.Frame
 	W, H := fr.W, fr.H
 	n := len(fr.Channels)
-	out := &Image{W: W, H: H, Pix: make([]float32, 3*W*H)}
+	fx, fy, fw, fh := par.Frame(W, H)
+	out := &Image{W: fw, H: fh, Pix: make([]float32, 3*fw*fh)}
+	vig := vignetter(par, fx, fy, fw, fh)
 	hues := make([]float64, n)
 	on := make([]bool, n)
 	for i := range n {
@@ -159,10 +179,13 @@ func Render(p *Prepared, par Params) *Image {
 	}
 	wts := color.Weights(hues, on)
 	expo := math.Exp2(par.Exposure)
-	parallelRows(H, func(y int) {
+	parallelRows(fh, func(oy int) {
 		v := make([]float64, n)
-		for x := range W {
+		y := fy + oy
+		for ox := range fw {
+			x := fx + ox
 			i := y*W + x
+			o := oy*fw + ox
 			gap := false
 			for c := range n {
 				cp := par.Channels[c]
@@ -184,10 +207,25 @@ func Render(p *Prepared, par Params) *Image {
 				continue // stays black
 			}
 			r, g, b := composeStretch(v, wts, par)
-			out.Pix[3*i], out.Pix[3*i+1], out.Pix[3*i+2] = float32(r), float32(g), float32(b)
+			f := vig(float64(x)+0.5, float64(y)+0.5)
+			out.Pix[3*o], out.Pix[3*o+1], out.Pix[3*o+2] = float32(r*f), float32(g*f), float32(b*f)
 		}
 	})
 	return out
+}
+
+// vignetter returns the brightness factor at image point (x, y): 1 in the
+// middle of the frame, 1-Vignette in its corners.
+func vignetter(par Params, fx, fy, fw, fh int) func(x, y float64) float64 {
+	if par.Vignette <= 0 {
+		return func(float64, float64) float64 { return 1 }
+	}
+	cx, cy := float64(fx)+float64(fw)/2, float64(fy)+float64(fh)/2
+	hx, hy := float64(fw)/2, float64(fh)/2
+	return func(x, y float64) float64 {
+		d := math.Hypot((x-cx)/hx, (y-cy)/hy) / math.Sqrt2
+		return 1 - par.Vignette*smoothstep(0.25, 1, d)
+	}
 }
 
 // denoisePx blends toward the 3×3 mean, strongly where the pixel is near
@@ -248,6 +286,13 @@ func composeStretch(v []float64, wts [][3]float64, par Params) (r, g, b float64)
 	L := 0.2126*rgb[0] + 0.7152*rgb[1] + 0.0722*rgb[2]
 	for k := range 3 {
 		rgb[k] = math.Max(L+par.Saturation*(rgb[k]-L), 0)
+	}
+	// shadows: bend the low end of the tone curve, black and white stay put
+	if par.Shadows != 0 {
+		for k := range 3 {
+			y := math.Min(rgb[k], 1)
+			rgb[k] += par.Shadows * 0.9 * y * (1 - y) * (1 - y)
+		}
 	}
 	// highlights: soft knee on the brightest component, hue kept by scaling
 	m := math.Max(rgb[0], math.Max(rgb[1], rgb[2]))

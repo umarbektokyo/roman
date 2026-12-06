@@ -1,43 +1,44 @@
 /* Design tokens. Use only these; one accent. */
 :root {
-  /* surfaces, darkest to lightest */
-  --bg:        #08090b;  /* image backdrop */
-  --surface:   #0f1114;  /* panels */
-  --raised:    #16191d;  /* fields, chips */
-  --rule:      #24282e;  /* thin 1px rules */
-  --rule-hi:   #353a42;
+  /* surfaces: the image is the surface; UI floats over it */
+  --bg:         #050506;
+  --scrim:      rgba(5, 5, 6, 0.78);   /* behind floating text */
+  --scrim-soft: rgba(5, 5, 6, 0.45);
+  --sheet:      rgba(8, 8, 10, 0.94);  /* full overlays (data, keys) */
+  --hair:       rgba(255, 255, 255, 0.10);  /* 1px rules, tracks, grids */
+  --hair-hi:    rgba(255, 255, 255, 0.22);
 
   /* text */
-  --text:      #e4e6ea;
-  --text-dim:  #8a9099;
-  --text-faint:#565c66;
+  --text:       #ecedef;
+  --text-dim:   rgba(236, 237, 239, 0.56);
+  --text-faint: rgba(236, 237, 239, 0.30);
 
-  /* the one accent */
-  --accent:    #ff5b24;
-  --accent-ink:#0b0b0b;
+  /* the one accent: pale, cool, quiet */
+  --accent:     #a9c4ff;
 
-  /* status (used sparingly, never decorative) */
-  --warn:      #e8b931;
+  /* status (labels only, never decorative) */
+  --warn:       #e9c46a;
 
-  /* type */
-  --font-ui:   "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-num:  ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
-  --fs-xs: 10px; --fs-s: 11px; --fs-m: 12px; --fs-l: 14px; --fs-xl: 20px; --fs-hero: 32px;
-  --tracking-caps: 0.08em;
+  /* type: light sans for words, italic serif for symbols, mono for numbers */
+  --font-ui:    "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-math:  "STIX Two Text", "Iowan Old Style", "Palatino", "Cambria", "Times New Roman", serif;
+  --font-num:   ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+  --fs-xs: 10px; --fs-s: 11px; --fs-m: 12px; --fs-l: 15px; --fs-xl: 22px; --fs-hero: 40px;
+  --w-light: 300;
+  --tracking: 0.04em;
+  --tracking-wide: 0.28em;
 
   /* space (4px grid) */
-  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px;
-  --panel-w: 296px;
-  --bar-h: 36px;
-  --radius: 2px;
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px; --s7: 48px;
+  --panel-w: 272px;
 
   /* motion: crisp, never bouncy */
   --ease: cubic-bezier(0.2, 0, 0, 1);
-  --t-fast: 90ms; --t-med: 160ms; --t-slow: 420ms;
+  --t-fast: 90ms; --t-med: 180ms; --t-slow: 600ms;
 }
 @media (prefers-reduced-motion: reduce) {
   :root { --t-fast: 0ms; --t-med: 0ms; --t-slow: 0ms; }
 }
 @media (pointer: coarse) {
-  :root { --fs-m: 14px; --fs-s: 12px; }
+  :root { --fs-m: 14px; --fs-s: 12px; --fs-xs: 11px; }
 }

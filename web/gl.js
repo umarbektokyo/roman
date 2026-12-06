@@ -31,6 +31,12 @@ uniform float uWhite[${MAXC}];
 uniform float uSigma[${MAXC}];
 uniform vec3 uW[${MAXC}];
 uniform vec3 uBg[${MAXC}];
+uniform bool uQ;                 // 8-bit asinh-coded tiles (see pipeline.Tile8)
+uniform float uQLo[${MAXC}];
+uniform float uQK[${MAXC}];
+uniform float uQA[${MAXC}];
+uniform float uShadow, uVig;
+uniform vec4 uFrame;             // output frame in image px: vignette is centered on it
 uniform float uExpo, uSoft, uSat, uHL, uDenoise, uTexel;
 uniform vec2 uUVMax;            // last valid texel center: no bleeding into padding
 uniform int uStretch;            // 0 asinh, 1 log, 2 sqrt, 3 linear
@@ -47,18 +53,25 @@ float stretchFn(float x) {
   return x;
 }
 
+float fetchRaw(vec2 uv, int c) {
+  float s = texture(uTex, vec3(uv, float(c))).r;
+  if (!uQ) return s;
+  float code = s * 255.0;
+  if (code < 0.5) return -65504.0;  // gap
+  return uQLo[c] + uQK[c] * sinh((code - 1.0) / 254.0 * uQA[c]);
+}
+
 void main() {
   vec3 rgb = vec3(0.0);
   for (int c = 0; c < ${MAXC}; c++) {
     if (c >= uN) break;
-    float layer = float(c);
     vec2 uv = min(vUV, uUVMax);
-    float raw = texture(uTex, vec3(uv, layer)).r;
+    float raw = fetchRaw(uv, c);
     if (raw < -1e4) { o = vec4(uGap, 1.0); return; } // gap marker (see pipeline.GapValue)
     if (uStDn && uDenoise > 0.0) {
       float sum = 0.0, cnt = 0.0;
       for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
-        float v = texture(uTex, vec3(min(uv + vec2(float(dx), float(dy)) * uTexel, uUVMax), layer)).r;
+        float v = fetchRaw(min(uv + vec2(float(dx), float(dy)) * uTexel, uUVMax), c);
         if (v > -1e4) { sum += v; cnt += 1.0; }
       }
       float mean = sum / cnt;
@@ -80,6 +93,10 @@ void main() {
   rgb = max(rgb, 0.0);
   float L = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
   rgb = max(L + uSat * (rgb - L), 0.0);
+  if (uShadow != 0.0) {
+    vec3 y = min(rgb, 1.0);
+    rgb += uShadow * 0.9 * y * (1.0 - y) * (1.0 - y);
+  }
   float m = max(rgb.r, max(rgb.g, rgb.b));
   if (uStHL && uHL > 0.0) {
     float knee = 1.0 - 0.7 * uHL;
@@ -90,6 +107,10 @@ void main() {
     }
   }
   if (m > 1.0) rgb /= m;
+  if (uVig > 0.0) {
+    vec2 q = (vImg - (uFrame.xy + uFrame.zw * 0.5)) / (uFrame.zw * 0.5);
+    rgb *= 1.0 - uVig * smoothstep(0.25, 1.0, length(q) / sqrt(2.0));
+  }
   o = vec4(rgb, 1.0);
 }`;
 
@@ -125,7 +146,7 @@ export class Viewer {
     /** @type {Record<string, WebGLUniformLocation|null>} */
     this.loc = {};
     const names = ['uRect', 'uUVScale', 'uCenter', 'uZoom', 'uCanvas', 'uTex', 'uN', 'uBlack', 'uWhite', 'uSigma', 'uW', 'uBg',
-      'uUVMax', 'uExpo', 'uSoft', 'uSat', 'uHL', 'uDenoise', 'uTexel', 'uStretch', 'uPreserve', 'uStStretch', 'uStHL', 'uStBg', 'uStDn', 'uGap'];
+      'uUVMax', 'uQ', 'uQLo', 'uQK', 'uQA', 'uShadow', 'uVig', 'uFrame', 'uExpo', 'uSoft', 'uSat', 'uHL', 'uDenoise', 'uTexel', 'uStretch', 'uPreserve', 'uStStretch', 'uStHL', 'uStBg', 'uStDn', 'uGap'];
     for (const n of names) this.loc[n] = gl.getUniformLocation(this.prog, n);
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
@@ -145,13 +166,20 @@ export class Viewer {
     /** @type {Map<string, Tile>} */ this.tiles = new Map();
     this.maxTiles = matchMedia('(pointer: coarse)').matches ? 28 : 72;
     this.inflight = 0;
+    this.bytes = 0; // tile bytes received (after decompression) for this frame
     /** @type {string[]} */ this.queue = [];
     this.abort = new AbortController();
     this.center = [0, 0];
     this.zoom = 1;
     /** @type {any} */ this.u = null;
-    this.gap = [0.06, 0.067, 0.078];
+    this.gap = [0.0196, 0.0196, 0.0235]; // = --bg: gaps vanish, the image floats
+    /** 8-bit tiles: about 4× less to download (gzipped), for phones and slow links */
+    this.q8 = false;
     this.frameCount = 0;
+    /** CSS px covered by floating UI (left, top, right, bottom); fit() avoids it */
+    this.inset = [0, 0, 0, 0];
+    /** true until the user pans or zooms; a resize then re-fits */
+    this.fitted = false;
     /** @type {() => void} */ this.onView = () => {};
     this.raf = 0;
     new ResizeObserver(() => this.#resize()).observe(canvas);
@@ -184,7 +212,7 @@ export class Viewer {
       const had = this.canvas.width > 1;
       this.canvas.width = w;
       this.canvas.height = h;
-      if (!had && this.info) this.fit();
+      if ((!had || this.fitted) && this.info) this.fit();
       this.request();
     }
   }
@@ -198,6 +226,7 @@ export class Viewer {
     for (const t of this.tiles.values()) if (t.tex) this.gl.deleteTexture(t.tex);
     this.tiles.clear();
     this.queue = [];
+    this.bytes = 0;
     this.info = info;
     this.fit();
   }
@@ -207,9 +236,15 @@ export class Viewer {
 
   fit() {
     if (!this.info) return;
-    const cw = this.canvas.width, ch = this.canvas.height;
+    const d = this.dpr, [l, t, r, b] = this.inset.map((v) => v * d);
+    let cw = this.canvas.width - l - r, ch = this.canvas.height - t - b;
+    if (cw < this.canvas.width * 0.4 || ch < this.canvas.height * 0.4) { cw = this.canvas.width; ch = this.canvas.height; }
     this.zoom = Math.min(cw / this.info.w, ch / this.info.h) * 0.94;
-    this.center = [this.info.w / 2, this.info.h / 2];
+    // put the image centre in the middle of the free area
+    const fx = cw === this.canvas.width ? this.canvas.width / 2 : l + cw / 2;
+    const fy = ch === this.canvas.height ? this.canvas.height / 2 : t + ch / 2;
+    this.center = [this.info.w / 2 - (fx - this.canvas.width / 2) / this.zoom, this.info.h / 2 - (fy - this.canvas.height / 2) / this.zoom];
+    this.fitted = true;
     this.request();
   }
 
@@ -222,6 +257,7 @@ export class Viewer {
     const [ix, iy] = this.toImage(sx, sy);
     const minZ = Math.min(this.canvas.width / this.info.w, this.canvas.height / this.info.h) * 0.25;
     this.zoom = Math.min(Math.max(this.zoom * f, minZ), 32 * this.dpr);
+    this.fitted = false;
     this.center = [ix - (sx - this.canvas.width / 2) / this.zoom, iy - (sy - this.canvas.height / 2) / this.zoom];
     this.request();
   }
@@ -229,6 +265,7 @@ export class Viewer {
   /** @param {number} dx device px @param {number} dy */
   panBy(dx, dy) {
     this.center = [this.center[0] - dx / this.zoom, this.center[1] - dy / this.zoom];
+    if (dx || dy) this.fitted = false;
     if (this.info) { // keep some of the image on screen
       this.center[0] = Math.min(Math.max(this.center[0], 0), this.info.w);
       this.center[1] = Math.min(Math.max(this.center[1], 0), this.info.h);
@@ -287,7 +324,8 @@ export class Viewer {
       this.inflight++;
       const info = this.info;
       const signal = this.abort.signal;
-      fetch(`/api/tile/${encodeURIComponent(info.key)}/${t.z}/${t.x}/${t.y}`, { signal })
+      const q8 = this.q8;
+      fetch(`/api/tile/${encodeURIComponent(info.key)}/${t.z}/${t.x}/${t.y}${q8 ? '?q=8' : ''}`, { signal })
         .then((r) => { if (!r.ok) throw new Error(`tile ${r.status}`); return r.arrayBuffer(); })
         .then((buf) => {
           if (this.info !== info) return;
@@ -299,8 +337,14 @@ export class Viewer {
           gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, this.zoom > 3 ? gl.NEAREST : gl.LINEAR);
           gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
           gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-          gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
-          gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R16F, info.tileSize, info.tileSize, n, 0, gl.RED, gl.HALF_FLOAT, new Uint16Array(buf));
+          if (q8) {
+            gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+            gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R8, info.tileSize, info.tileSize, n, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array(buf));
+          } else {
+            gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
+            gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R16F, info.tileSize, info.tileSize, n, 0, gl.RED, gl.HALF_FLOAT, new Uint16Array(buf));
+          }
+          this.bytes += buf.byteLength;
           t.tex = tex;
           t.state = 'ready';
           this.#evict();
@@ -329,7 +373,7 @@ export class Viewer {
     const t0 = performance.now();
     this.frameCount++;
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-    gl.clearColor(this.gap[0] * 0.55, this.gap[1] * 0.55, this.gap[2] * 0.55, 1);
+    gl.clearColor(this.gap[0], this.gap[1], this.gap[2], 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
     const info = this.info, u = this.u;
     if (!info || !u) return;
@@ -362,6 +406,15 @@ export class Viewer {
     gl.uniform1i(L.uStBg, u.stages.bg ? 1 : 0);
     gl.uniform1i(L.uStDn, u.stages.dn ? 1 : 0);
     gl.uniform3f(L.uGap, this.gap[0], this.gap[1], this.gap[2]);
+    gl.uniform1f(L.uShadow, u.sh);
+    gl.uniform1f(L.uVig, u.vig);
+    gl.uniform4f(L.uFrame, u.frame[0], u.frame[1], u.frame[2], u.frame[3]);
+    gl.uniform1i(L.uQ, this.q8 ? 1 : 0);
+    if (this.q8 && u.q) {
+      gl.uniform1fv(L.uQLo, u.q.lo);
+      gl.uniform1fv(L.uQK, u.q.k);
+      gl.uniform1fv(L.uQA, u.q.a);
+    }
 
     const want = this.#level();
     const top = info.levels.length - 1;
