@@ -11,6 +11,7 @@ package pipeline
 import (
 	"math"
 	"slices"
+	"sync"
 
 	"github.com/umarbektokyo/roman/core/source"
 )
@@ -53,6 +54,9 @@ func (h Histogram) HistX(v float64) float64 {
 type Prepared struct {
 	Frame *source.Frame
 	Stats []Stats
+
+	starOnce sync.Once
+	starless [][]float32 // see Starless
 }
 
 var pctList = []float64{0.1, 1, 5, 25, 50, 75, 95, 99, 99.5, 99.9, 99.95, 99.99}

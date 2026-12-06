@@ -47,16 +47,18 @@ web/           index.html, tokens.css, app.js, gl.js (WebGL2 tile renderer + sha
 
 Data flow: `Source.Fetch` → `Frame` (N float32 channels + WCS) → `pipeline.Prepare` (subtract background, compute stats and histograms, build a float16 pyramid of 512² tiles with all channels per tile) → disk cache → browser loads only the visible tiles into `TEXTURE_2D_ARRAY` R16F → shader does black/white, color mix, stretch, halo compression, denoise, saturation → screen. Export sends the same params to the server, which renders at full resolution in Go.
 
-Shader stages, in order (mirrored in `core/pipeline.Render`):
-1. Noise cleanup: blend toward a 3×3 mean, more where the signal is faint.
-2. Sky plane added back, only if that stage is toggled off.
-3. Normalize per channel: `(v - black_c) / (white_c - black_c) · 2^exposure`.
-4. Compose: `rgb = Σ_c weight_c · v_c` (filter→color by wavelength).
-5. Stretch: asinh (default), log, sqrt or linear. Either color-preserving (Lupton et al. 2004: stretch intensity, keep ratios) or per channel.
-6. Saturation around Rec. 709 luminance.
-7. Shadows: `y += γ·0.9·y(1−y)²` per component (lifts or sinks faint light; black and white stay put).
-8. Highlight roll-off (soft knee on the max component), then scale down instead of clipping so bright stars keep their color.
-9. Vignette: `· (1 − ν·smoothstep(0.25, 1, r))`, with r measured in the crop frame, not the whole image.
+Shader stages, in order (mirrored in `core/pipeline.Render`). Every stage except normalize can be switched off in `Params.stg`; missing keys mean on.
+1. Detail, from one 3×3 mean x̄ and a signal weight s = smoothstep(0.3, 1.5, snr): denoise `x += (x̄ − x)·σ·(1 − s)` (`dn`), sharpen `x += (x − x̄)·1.5η·s` (`sp`).
+2. Star removal (`sr`): `x = x∘ + (1 − ρ)(x − x∘)`, where x∘ is the starless layer (grey opening, radius ≈ 0.25″, applied where the residual is over 5–10σ). The server builds it on first use and serves it as `?layer=s` tiles.
+3. Sky plane added back, only if that stage (`bg`) is off.
+4. Normalize per channel with sky level k = 0.03·sky: `((v − black_c)/(white_c − black_c)·2^exposure − k)/(1 − k)`.
+5. Compose (`co`): `rgb = Σ_c weight_c · v_c` (filter→color by wavelength).
+6. Warmth (`wm`): `r ·= 1 + 0.3τ`, `b ·= 1 − 0.3τ`.
+7. Stretch (`st`): asinh (default), log, sqrt or linear. Either color-preserving (Lupton et al. 2004: stretch intensity, keep ratios) or per channel.
+8. Saturation (`sa`) around Rec. 709 luminance.
+9. Shadows (`sh`): `y += γ·0.9·y(1−y)²` per component (lifts or sinks faint light; black and white stay put).
+10. Highlight roll-off (`hl`, soft knee on the max component), then scale down instead of clipping so bright stars keep their color.
+11. Vignette (`vg`): `· (1 − ν·smoothstep(0.25, 1, r))`, with r measured in the crop frame, not the whole image.
 
 The crop (`Params.crop`, image px) only changes what Go renders and where the vignette sits; the GPU always draws the whole visible view.
 
@@ -76,6 +78,7 @@ Gaps are not NaN in tiles but a sentinel (−65504), because fast-math shader co
 | M7 export + recipe | done: 8/16-bit PNG with credit, disclaimer, recipe and WCS text chunks; recipe in URL fragment. No TIFF. |
 | M8 intro + polish | done: a first-open intro (~15 s, skippable, never with reduced motion) develops the real frame: raw linear → asinh with live β → filters arrive one by one in color → hand-off. Replay from the keys sheet. UI redesigned: full-bleed image, floating hairline panel, math notation, light pad, spectrum ribbon, frame/crop, surprise palette, hold-to-compare, shadows, vignette. |
 | M9 real data | image adapter done (tested only on our own PNG). ASDF adapter untested on real Roman files. FITS reader + OpenUniverse 2024 adapter done and run on the real bucket (simulated data, labeled). MAST adapter after the first public files exist (7 Dec 2026). |
+| M10 gallery | done: handle + password accounts, posts rendered on the server from the recipe, likes, remixes, a picture-first view for shared links, export plates (pixels untouched, plate mounted around them), sky map with per-region previews, star removal, sharpen, warmth, sky level, logo. Deployed to roman.umarbek.dev. |
 
 ## Open questions and risks
 

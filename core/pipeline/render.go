@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"encoding/json"
 	"math"
 
 	"github.com/umarbektokyo/roman/core/color"
@@ -29,6 +30,10 @@ type Params struct {
 	Denoise    float64         `json:"dn"`   // 0..1
 	Shadows    float64         `json:"sh"`   // -1..1: lift (+) or sink (-) faint light after the stretch
 	Vignette   float64         `json:"vig"`  // 0..1: darken toward the frame's corners
+	Stars      float64         `json:"sr"`   // 0..1: blend toward the starless layer (1 = stars removed)
+	Sharpen    float64         `json:"shp"`  // 0..1: unsharp mask on the 3×3 mean, only where there is signal
+	Warmth     float64         `json:"tmp"`  // -1..1: cooler / warmer, applied before the stretch
+	Sky        float64         `json:"sky"`  // -1..1: + darkens the sky (moves black up), - lifts it
 	// Crop is the output frame in full-res image px (x, y, w, h). nil = whole image.
 	// The vignette is centered on it.
 	Crop   *[4]float64 `json:"crop,omitempty"`
@@ -48,17 +53,35 @@ func (p Params) Frame(W, H int) (x0, y0, w, h int) {
 	return x0, y0, x1 - x0, y1 - y0
 }
 
-// Stages switches pipeline steps on and off (geek mode).
+// Stages switches pipeline steps on and off (geek mode). A stage missing
+// from JSON is on, so recipes made before a stage existed keep working.
 type Stages struct {
 	Background bool `json:"bg"` // subtract fitted sky plane (off = add it back)
 	Denoise    bool `json:"dn"`
 	Stretch    bool `json:"st"`
 	Highlights bool `json:"hl"`
 	Color      bool `json:"co"` // off = mono
+	Saturation bool `json:"sa"`
+	Shadows    bool `json:"sh"`
+	Vignette   bool `json:"vg"`
+	Stars      bool `json:"sr"`
+	Sharpen    bool `json:"sp"`
+	Warmth     bool `json:"wm"`
+}
+
+// UnmarshalJSON starts from every stage on.
+func (s *Stages) UnmarshalJSON(b []byte) error {
+	type plain Stages
+	v := plain(AllStages)
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	*s = Stages(v)
+	return nil
 }
 
 // AllStages is every stage on.
-var AllStages = Stages{true, true, true, true, true}
+var AllStages = Stages{true, true, true, true, true, true, true, true, true, true, true}
 
 // SkyTarget is where auto puts the sky after stretch: dark but not black,
 // so faint structure stays visible.
@@ -179,6 +202,11 @@ func Render(p *Prepared, par Params) *Image {
 	}
 	wts := color.Weights(hues, on)
 	expo := math.Exp2(par.Exposure)
+	var starless [][]float32
+	if par.Stages.Stars && par.Stars > 0 {
+		starless = p.Starless()
+	}
+	skyK := skyShift(par)
 	parallelRows(fh, func(oy int) {
 		v := make([]float64, n)
 		y := fy + oy
@@ -194,14 +222,19 @@ func Render(p *Prepared, par Params) *Image {
 					gap = true
 					break
 				}
-				if par.Stages.Denoise && par.Denoise > 0 {
-					raw = denoisePx(fr.Channels[c].Pix, W, H, x, y, raw, par.Denoise, cp, p.Stats[c].Sigma)
+				dn, sp := par.Stages.Denoise && par.Denoise > 0, par.Stages.Sharpen && par.Sharpen > 0
+				if dn || sp {
+					raw = detailPx(fr.Channels[c].Pix, W, H, x, y, raw, par, dn, sp, cp, p.Stats[c].Sigma)
+				}
+				if starless != nil {
+					s := float64(starless[c][i])
+					raw = s + (1-par.Stars)*(raw-s)
 				}
 				if !par.Stages.Background {
 					b := p.Stats[c].Background
 					raw += b[0] + b[1]*float64(x) + b[2]*float64(y)
 				}
-				v[c] = (raw - cp.Black) / (cp.White - cp.Black) * expo
+				v[c] = ((raw-cp.Black)/(cp.White-cp.Black)*expo - skyK) / (1 - skyK)
 			}
 			if gap {
 				continue // stays black
@@ -217,7 +250,7 @@ func Render(p *Prepared, par Params) *Image {
 // vignetter returns the brightness factor at image point (x, y): 1 in the
 // middle of the frame, 1-Vignette in its corners.
 func vignetter(par Params, fx, fy, fw, fh int) func(x, y float64) float64 {
-	if par.Vignette <= 0 {
+	if par.Vignette <= 0 || !par.Stages.Vignette {
 		return func(float64, float64) float64 { return 1 }
 	}
 	cx, cy := float64(fx)+float64(fw)/2, float64(fy)+float64(fh)/2
@@ -228,9 +261,13 @@ func vignetter(par Params, fx, fy, fw, fh int) func(x, y float64) float64 {
 	}
 }
 
-// denoisePx blends toward the 3×3 mean, strongly where the pixel is near
-// the noise floor and not at all where there is real signal.
-func denoisePx(pix []float32, W, H, x, y int, raw, amount float64, cp ChannelParams, sigma float64) float64 {
+// skyShift is how far the black point moves, in normalized units.
+func skyShift(par Params) float64 { return 0.03 * par.Sky }
+
+// detailPx uses the 3×3 mean twice: it smooths toward it where the pixel is
+// near the noise floor (denoise), and pushes away from it where there is
+// real signal (sharpen), so sharpening never amplifies the noise.
+func detailPx(pix []float32, W, H, x, y int, raw float64, par Params, dn, sp bool, cp ChannelParams, sigma float64) float64 {
 	sum, cnt := 0.0, 0.0
 	for dy := -1; dy <= 1; dy++ {
 		for dx := -1; dx <= 1; dx++ {
@@ -245,8 +282,15 @@ func denoisePx(pix []float32, W, H, x, y int, raw, amount float64, cp ChannelPar
 	mean := sum / cnt
 	// signal-to-noise of the smoothed value decides how much to smooth
 	snr := (mean - cp.Black) / (math.Max(sigma, 1e-12) * 6)
-	w := amount * (1 - smoothstep(0.3, 1.5, snr))
-	return raw + (mean-raw)*w
+	sig := smoothstep(0.3, 1.5, snr)
+	out := raw
+	if dn {
+		out += (mean - raw) * par.Denoise * (1 - sig)
+	}
+	if sp {
+		out += (raw - mean) * par.Sharpen * 1.5 * sig
+	}
+	return out
 }
 
 func smoothstep(a, b, x float64) float64 {
@@ -261,6 +305,11 @@ func composeStretch(v []float64, wts [][3]float64, par Params) (r, g, b float64)
 		for k := range 3 {
 			rgb[k] += wts[c][k] * v[c]
 		}
+	}
+	// warmth: a white-balance tilt before the stretch (r up, b down, or back)
+	if par.Stages.Warmth && par.Warmth != 0 {
+		rgb[0] *= 1 + 0.3*par.Warmth
+		rgb[2] *= 1 - 0.3*par.Warmth
 	}
 	if par.Stages.Stretch {
 		if par.Preserve {
@@ -283,12 +332,14 @@ func composeStretch(v []float64, wts [][3]float64, par Params) (r, g, b float64)
 		rgb[k] = math.Max(rgb[k], 0)
 	}
 	// saturation around luminance (Rec. 709 weights)
-	L := 0.2126*rgb[0] + 0.7152*rgb[1] + 0.0722*rgb[2]
-	for k := range 3 {
-		rgb[k] = math.Max(L+par.Saturation*(rgb[k]-L), 0)
+	if par.Stages.Saturation {
+		L := 0.2126*rgb[0] + 0.7152*rgb[1] + 0.0722*rgb[2]
+		for k := range 3 {
+			rgb[k] = math.Max(L+par.Saturation*(rgb[k]-L), 0)
+		}
 	}
 	// shadows: bend the low end of the tone curve, black and white stay put
-	if par.Shadows != 0 {
+	if par.Stages.Shadows && par.Shadows != 0 {
 		for k := range 3 {
 			y := math.Min(rgb[k], 1)
 			rgb[k] += par.Shadows * 0.9 * y * (1 - y) * (1 - y)

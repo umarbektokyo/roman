@@ -310,8 +310,9 @@ func regionsFor(files []fileInfo) []Region {
 		for _, f := range files {
 			total += f.size
 		}
+		ref := gs[0].files[0].wcs.Shift(-float64(gs[0].x), -float64(gs[0].y))
 		out = append(out, Region{ID: "mosaic", Name: "All detectors", Filters: filtersOf(gs[0]),
-			Width: mw, Height: mh, Box: [4]float64{0, 0, 1, 1}, Bytes: total})
+			Width: mw, Height: mh, Box: [4]float64{0, 0, 1, 1}, Bytes: total, Sky: Corners(&ref, mw, mh)})
 	}
 	for i, g := range gs {
 		f0 := g.files[0]
@@ -325,7 +326,7 @@ func regionsFor(files []fileInfo) []Region {
 			size += f.size
 		}
 		out = append(out, Region{ID: g.name, Name: "Detector " + strings.TrimPrefix(g.name, "WFI"),
-			Filters: filtersOf(g), Width: f0.w, Height: f0.h, Box: box, Bytes: size})
+			Filters: filtersOf(g), Width: f0.w, Height: f0.h, Box: box, Bytes: size, Sky: Corners(f0.wcs, f0.w, f0.h)})
 	}
 	return out
 }

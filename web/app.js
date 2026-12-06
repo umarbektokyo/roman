@@ -2,6 +2,8 @@
 // UI glue. Image math lives in Go (core/pipeline) and the shader (gl.js).
 import { Viewer, weights, hueRGB } from './gl.js';
 import { Intro } from './intro.js';
+import * as Plate from './plate.js';
+import { SkyMap } from './skymap.js';
 
 /** @param {string} s @returns {any} */
 const $ = (s) => document.querySelector(s);
@@ -21,6 +23,8 @@ let lastCommitted = '';
 let shiftValue = 0;
 let aspect = 'none';
 let comparing = false;
+/** @type {string|null} */ let remixOf = null; // post this edit started from
+/** @type {{id:string, params:string}|null} */ let lastPost = null;
 /** @type {Intro|null} */ let intro = null;
 
 const viewer = new Viewer($('#gl'));
@@ -86,6 +90,7 @@ function toUniforms(p) {
     },
     w: weights(hues, p.ch.map((/** @type {any} */ c) => c.on)),
     expo: 2 ** p.ex, soft: p.soft, sat: p.sat, hl: p.hl, dn: p.dn, sh: p.sh || 0, vig: p.vig || 0,
+    sr: p.sr || 0, shp: p.shp || 0, tmp: p.tmp || 0, sky: p.sky || 0,
     frame: frameRect(p),
     stretch: ['asinh', 'log', 'sqrt', 'linear'].indexOf(p.st),
     preserve: p.pc,
@@ -143,6 +148,7 @@ const decodeRecipe = (s) => JSON.parse(decodeURIComponent(escape(atob(s.replace(
 function writeHash() {
   if (!info) return;
   const h = new URLSearchParams({ d: info.dataset.id, g: info.region.id, p: encodeRecipe(params) });
+  if (remixOf) h.set('remix', remixOf);
   history.replaceState(null, '', location.pathname + location.search + '#' + h.toString());
 }
 
@@ -152,7 +158,7 @@ function readHash() {
   if (!d || !g) return null;
   let recipe = null;
   try { recipe = p ? decodeRecipe(p) : null; } catch { toast('The recipe in this link is damaged; using auto settings.'); }
-  return { d, g, recipe };
+  return { d, g, recipe, remix: h.get('remix'), view: h.get('view') === '1' };
 }
 
 // ---------- caption: one line explaining whatever you're touching ---------------
@@ -160,7 +166,7 @@ function readHash() {
 /** @type {Record<string,string>} */
 const hints = {
   guided: 'Drag to pan, scroll or pinch to zoom. Point at a control to see what it does.',
-  geek: 'The pipeline, in order. Click an equation to switch that stage off. Drag on a histogram to move black and white.',
+  geek: '',
 };
 /** @param {string|null} text */
 function caption(text) { $('#caption').textContent = text || hints[mode]; }
@@ -359,6 +365,10 @@ const sliders = {
   sh: { get: () => params.sh || 0, set: (v) => { params.sh = v; }, out: (v) => signed(v), reset: () => 0 },
   dn: { get: () => params.dn, set: (v) => { params.dn = v; }, out: (v) => v.toFixed(2), reset: () => auto.dn },
   vig: { get: () => params.vig || 0, set: (v) => { params.vig = v; }, out: (v) => v.toFixed(2), reset: () => 0 },
+  sr: { get: () => params.sr || 0, set: (v) => { params.sr = v; }, out: (v) => Math.round(v * 100) + '%', reset: () => 0 },
+  shp: { get: () => params.shp || 0, set: (v) => { params.shp = v; }, out: (v) => v.toFixed(2), reset: () => 0 },
+  tmp: { get: () => params.tmp || 0, set: (v) => { params.tmp = v; }, out: (v) => signed(v), reset: () => 0 },
+  sky: { get: () => params.sky || 0, set: (v) => { params.sky = v; }, out: (v) => signed(v), reset: () => 0 },
 };
 for (const el of $$('.sl')) {
   const s = sliders[el.dataset.k];
@@ -397,7 +407,8 @@ const aspects = [['none', 0], ['1:1', 1], ['4:5', 4 / 5], ['3:2', 3 / 2], ['16:9
 /** tell the viewer which parts of the canvas the floating UI covers */
 function setInset() {
   const bare = $('#app').classList.contains('bare');
-  viewer.inset = phone() ? [0, 48, 0, 0] : bare ? [0, 0, 0, 0] : [0, 56, $('#panel').getBoundingClientRect().width, 40];
+  // the panel floats over the image on purpose: the picture runs under it
+  viewer.inset = phone() ? [0, 48, 0, 0] : bare ? [0, 0, 0, 0] : [0, 56, 0, 40];
 }
 setInset();
 
@@ -422,8 +433,20 @@ function setAspect(name, quiet) {
     if (params.crop) { delete params.crop; if (!quiet) changed(true); }
     return;
   }
+  if (!quiet) coverFrame();
   updateCrop();
   if (!quiet) commit();
+}
+/** zoom and centre so the image fills the frame (like a photo in a mat) */
+function coverFrame() {
+  const f = frameBox();
+  if (!f || !info) return;
+  const d = viewer.dpr;
+  viewer.zoom = Math.max((f.w * d) / info.w, (f.h * d) / info.h);
+  viewer.fitted = false;
+  const cxs = (f.x + f.w / 2) * d, cys = (f.y + f.h / 2) * d;
+  viewer.center = [info.w / 2 - (cxs - viewer.canvas.width / 2) / viewer.zoom, info.h / 2 - (cys - viewer.canvas.height / 2) / viewer.zoom];
+  viewer.request();
 }
 function updateCrop() {
   const f = frameBox(), el = $('#frame');
@@ -472,16 +495,18 @@ cmp.addEventListener('pointerleave', () => compare(false));
 
 /** @type {{k:string|null, eq:()=>string, note:()=>string}[]} */
 const stageEqs = [
-  { k: null, eq: () => 'x ← median<sub>8</sub>(x) &nbsp;if hot', note: () => 'fill flagged pixels · server' },
-  { k: 'bg', eq: () => 'x ← x − (a + b<i>u</i> + c<i>v</i>)', note: () => 'remove the sky gradient (plane fit) · server' },
-  { k: 'dn', eq: () => `x ← x + (x̄<sub>3×3</sub> − x)·<i>σ</i> &nbsp;<span class="v">σ ${params.dn.toFixed(2)}</span>`, note: () => 'smooth only where the signal is faint' },
-  { k: null, eq: () => `v<sub>c</sub> = (x<sub>c</sub> − b<sub>c</sub>)/(w<sub>c</sub> − b<sub>c</sub>) · 2<sup><i>ε</i></sup> &nbsp;<span class="v">ε ${signed(params.ex)}</span>`, note: () => 'black and white point, exposure' },
+  { k: 'bg', eq: () => 'x ← x − (a + b<i>u</i> + c<i>v</i>)', note: () => 'remove the sky gradient (plane fit) · hot pixels are always filled' },
+  { k: 'dn', eq: () => `x ← x + (x̄<sub>3×3</sub> − x)·<i>σ</i>(1 − s) &nbsp;<span class="v">σ ${params.dn.toFixed(2)}</span>`, note: () => 'smooth only where the signal s is faint' },
+  { k: 'sp', eq: () => `x ← x + (x − x̄<sub>3×3</sub>)·1.5<i>η</i> s &nbsp;<span class="v">η ${(params.shp || 0).toFixed(2)}</span>`, note: () => 'sharpen only where there is signal' },
+  { k: 'sr', eq: () => `x ← x<sub>∘</sub> + (1 − <i>ρ</i>)(x − x<sub>∘</sub>) &nbsp;<span class="v">ρ ${(params.sr || 0).toFixed(2)}</span>`, note: () => 'x∘ = grey opening of x: stars removed, nebula kept' },
+  { k: null, eq: () => `v<sub>c</sub> = ((x<sub>c</sub> − b<sub>c</sub>)/(w<sub>c</sub> − b<sub>c</sub>) · 2<sup><i>ε</i></sup> − <i>k</i>)/(1 − <i>k</i>) &nbsp;<span class="v">ε ${signed(params.ex)} · k ${(0.03 * (params.sky || 0)).toFixed(3)}</span>`, note: () => 'black and white point, exposure, sky level k = 0.03·sky (always on)' },
   { k: 'co', eq: () => 'rgb = Σ<sub>c</sub> W(h<sub>c</sub>) v<sub>c</sub>', note: () => 'filters → color, white-balanced' },
+  { k: 'wm', eq: () => `r ← r(1 + 0.3<i>τ</i>), b ← b(1 − 0.3<i>τ</i>) &nbsp;<span class="v">τ ${signed(params.tmp || 0)}</span>`, note: () => 'warmth' },
   { k: 'st', eq: () => `${curveEq()} &nbsp;<span class="v">β ${fmt(params.soft)}</span>`, note: () => (params.pc ? 'stretch intensity I = ⅓Σrgb, keep color ratios' : 'stretch each of r, g, b') },
-  { k: null, eq: () => `rgb ← L + <i>χ</i>(rgb − L) &nbsp;<span class="v">χ ${params.sat.toFixed(2)}</span>`, note: () => 'chroma around luminance' },
-  { k: null, eq: () => `y ← y + <i>γ</i>·0.9·y(1−y)² &nbsp;<span class="v">γ ${signed(params.sh || 0)}</span>`, note: () => 'shadows' },
+  { k: 'sa', eq: () => `rgb ← L + <i>χ</i>(rgb − L) &nbsp;<span class="v">χ ${params.sat.toFixed(2)}</span>`, note: () => 'chroma around luminance' },
+  { k: 'sh', eq: () => `y ← y + <i>γ</i>·0.9·y(1−y)² &nbsp;<span class="v">γ ${signed(params.sh || 0)}</span>`, note: () => 'shadows' },
   { k: 'hl', eq: () => `m ← k + (1−k) tanh((m−k)/(1−k)) &nbsp;<span class="v">κ ${params.hl.toFixed(2)}</span>`, note: () => 'highlight knee, k = 1 − 0.7κ' },
-  { k: null, eq: () => `rgb ← rgb · (1 − <i>ν</i> S(r)) &nbsp;<span class="v">ν ${(params.vig || 0).toFixed(2)}</span>`, note: () => 'vignette around the frame' },
+  { k: 'vg', eq: () => `rgb ← rgb · (1 − <i>ν</i> S(r)) &nbsp;<span class="v">ν ${(params.vig || 0).toFixed(2)}</span>`, note: () => 'vignette around the frame' },
 ];
 function curveEq() {
   switch (params.st) {
@@ -493,7 +518,8 @@ function curveEq() {
 }
 /** @type {[string, string, string, number, number, number][]} */
 const geekNums = [['ε', 'ex', 'exposure (stops)', -6, 6, 0.05], ['β', 'soft', 'softening', 1e-6, 100, 0.001], ['χ', 'sat', 'chroma', 0, 4, 0.05], ['γ', 'sh', 'shadows', -1, 1, 0.05],
-  ['κ', 'hl', 'highlight knee', 0, 1, 0.05], ['σ', 'dn', 'denoise', 0, 1, 0.05], ['ν', 'vig', 'vignette', 0, 1, 0.05]];
+  ['κ', 'hl', 'highlight knee', 0, 1, 0.05], ['σ', 'dn', 'denoise', 0, 1, 0.05], ['ν', 'vig', 'vignette', 0, 1, 0.05],
+  ['ρ', 'sr', 'star removal', 0, 1, 0.05], ['η', 'shp', 'sharpen', 0, 1, 0.05], ['τ', 'tmp', 'warmth', -1, 1, 0.05], ['k', 'sky', 'sky level', -1, 1, 0.05]];
 {
   const box = $('#gNums');
   for (const [sym, k, title, lo, hi, step] of geekNums) {
@@ -729,7 +755,7 @@ function ready(fi, recipe) {
   params = clone(auto);
   params.sh = params.sh || 0;
   params.vig = params.vig || 0;
-  if (recipe && recipe.ch?.length === fi.channels.length) params = { ...params, ...recipe };
+  if (recipe && recipe.ch?.length === fi.channels.length) params = { ...params, ...recipe, stg: { ...auto.stg, ...(recipe.stg || {}) } };
   else if (recipe) toast('That recipe was made for different filters; using auto settings.');
   rebase();
   undo = [];
@@ -739,6 +765,8 @@ function ready(fi, recipe) {
   localStorage.setItem('last', JSON.stringify({ d: fi.dataset.id, g: fi.region.id }));
   $('#loader').hidden = true;
   $('#title').textContent = `${fi.dataset.title} · ${fi.region.name.toLowerCase()}`;
+  $('#viewTitle').textContent = `${fi.dataset.title} · ${fi.region.name.toLowerCase()}`;
+  $('#viewCredit').textContent = fi.dataset.synthetic ? (fi.dataset.label || 'synthetic data · not a real observation') : 'credit: ' + fi.dataset.credit;
   $('#synth').hidden = !fi.dataset.synthetic;
   $('#synth').textContent = fi.dataset.label || 'synthetic data · not a real observation';
   $('#app').classList.toggle('synthetic', !!fi.dataset.synthetic);
@@ -782,10 +810,28 @@ function develop(target) {
 /** @type {any[]} */ let datasets = [];
 /** @type {string|null} */ let selRegion = null;
 
+/** @type {Record<string, any[]>} */ const regionCache = {};
+/** @param {string} id */
+async function regionsOf(id) {
+  if (regionCache[id]) return regionCache[id];
+  const r = await fetch(`/api/datasets/${encodeURIComponent(id)}/regions`);
+  if (!r.ok) throw new Error(await r.text());
+  return (regionCache[id] = (await r.json()) || []);
+}
+/** @type {any} */ let pickDs = null;
+const sky = new SkyMap($('#skyMap'), {
+  onDataset: (id) => { const d = datasets.find((x) => x.id === id); if (d) selectDataset(d); },
+  onRegion: (id) => { selRegion = id; redrawDetail(); },
+  onOpen: (id) => { if (pickDs) load(pickDs.id, id); },
+});
+let redrawDetail = () => {};
+
 async function openPicker() {
   $('#picker').hidden = false;
   $('#keys').hidden = true;
   try { datasets = (await (await fetch('/api/datasets')).json()) || []; } catch { toast('Server not reachable.'); return; }
+  const withRegions = await Promise.all(datasets.map(async (d) => ({ ...d, regions: await regionsOf(d.id).catch(() => []) })));
+  sky.setDatasets(withRegions);
   const list = $('#dsList');
   list.textContent = '';
   if (!datasets.length) list.innerHTML = '<li class="dim">No datasets. Put files in data/images or data/asdf.</li>';
@@ -807,18 +853,20 @@ async function openPicker() {
 /** @param {any} d @param {string} [region] */
 async function selectDataset(d, region) {
   $$('#dsList button').forEach((b) => b.setAttribute('aria-current', String(b.dataset.id === d.id)));
+  pickDs = d;
   const box = $('#dsDetail');
   box.innerHTML = `<h3>${d.title}</h3><p>${d.description || ''}</p><p class="dim">…</p>`;
   let regions = [];
   try {
-    const r = await fetch(`/api/datasets/${encodeURIComponent(d.id)}/regions`);
-    if (!r.ok) throw new Error(await r.text());
-    regions = (await r.json()) || [];
+    regions = await regionsOf(d.id);
   } catch (e) {
     box.querySelector('.dim').textContent = 'Could not list regions: ' + /** @type {Error} */ (e).message;
     return;
   }
   selRegion = region && regions.some((/** @type {any} */ r) => r.id === region) ? region : regions[0]?.id;
+  const onSky = regions.some((/** @type {any} */ r) => r.sky?.length);
+  sky.show(onSky ? d.id : null, selRegion);
+  if (onSky) fetch(`/api/sky/${encodeURIComponent(d.id)}`).then((r) => r.json()).then((j) => { if (pickDs === d) sky.setCells(j.regions); }).catch(() => {});
   const draw = () => {
     const W = 300, H = 300 * Math.max(0.2, Math.min(1.2, regions[0] ? regions[0].height / regions[0].width : 1));
     const parts = regions.filter((/** @type {any} */ r) => r.id !== 'mosaic');
@@ -828,8 +876,8 @@ async function selectDataset(d, region) {
        ${many ? '' : `<text x="${(r.box[0] + r.box[2] / 2) * W}" y="${(r.box[1] + r.box[3] / 2) * H + 3}" text-anchor="middle">${r.id.replace('WFI', '')}</text>`}`).join('');
     const listed = many ? regions.filter((/** @type {any} */ r) => r.id === selRegion) : regions;
     box.innerHTML = `<h3>${d.title}</h3><p>${d.description || ''}</p>
-      ${parts.length > 1 ? `<svg class="foot-map" viewBox="-2 -2 ${W + 4} ${H + 4}" aria-label="Detector footprint">${rects}</svg>` : ''}
-      ${many ? '<p class="dim">north up, east left · click a block</p>' : ''}
+      ${parts.length > 1 && !onSky ? `<svg class="foot-map" viewBox="-2 -2 ${W + 4} ${H + 4}" aria-label="Detector footprint">${rects}</svg>` : ''}
+      ${many && !onSky ? '<p class="dim">north up, east left · click a block</p>' : ''}
       <ol class="regions">${listed.map((/** @type {any} */ r) => `<li data-id="${r.id}" class="${r.id === selRegion ? 'sel' : ''}" tabindex="0">
         <span>${r.name.toLowerCase()} <span class="num">${r.filters.join(' ')}</span></span>
         <span class="num">${r.width}×${r.height} · ${bytes(r.bytes)}</span></li>`).join('')}</ol>
@@ -840,11 +888,13 @@ async function selectDataset(d, region) {
       el.onkeydown = (/** @type {KeyboardEvent} */ e) => { if (e.key === 'Enter') load(d.id, el.dataset.id); };
     });
     box.querySelector('#btnDevelop').onclick = () => load(d.id, /** @type {string} */ (selRegion));
+    sky.select(/** @type {string} */ (selRegion));
   };
+  redrawDetail = draw;
   draw();
 }
 
-function closeSheets() { $('#picker').hidden = true; $('#keys').hidden = true; }
+function closeSheets() { $('#exportSheet').hidden = true; $('#picker').hidden = true; $('#keys').hidden = true; $('#postSheet').hidden = true; }
 $('#btnData').onclick = () => ($('#picker').hidden ? openPicker() : closeSheets());
 $$('[data-open-picker]').forEach((b) => (b.onclick = openPicker));
 $$('[data-close]').forEach((b) => (b.onclick = closeSheets));
@@ -853,32 +903,200 @@ $('#btnReplay').onclick = () => { closeSheets(); if (info) startIntro(true); };
 
 // ---------- export & share ----------------------------------------------------------------------
 
-async function exportPNG(bits = 16) {
-  if (!info) return;
-  const [, , w, h] = frameRect(params);
-  toast(`rendering ${Math.round(w)} × ${Math.round(h)} at ${bits}-bit …`);
-  const t0 = performance.now();
-  const r = await fetch(`/api/export/${encodeURIComponent(info.key)}?bits=${bits}`, { method: 'POST', body: JSON.stringify(params), headers: { 'Content-Type': 'application/json' } });
-  if (!r.ok) { toast('Export failed: ' + (await r.text())); return; }
-  const blob = await r.blob();
-  const name = (r.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/)?.[1] || 'roman.png';
+/** @param {Blob} blob @param {string} name */
+function download(blob, name) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+/** The facts printed on a plate, all from the frame and the recipe. @returns {Promise<Plate.PlateData>} */
+async function plateData() {
+  const [x, y, w, h] = frameRect(params).map(Math.round);
+  const ds = info.dataset;
+  let ra = '', dec = '', fov = '';
+  if (info.wcs) {
+    const p = await fetch(`/api/pixel/${encodeURIComponent(info.key)}?x=${x + (w >> 1)}&y=${y + (h >> 1)}`).then((r) => r.json()).catch(() => null);
+    if (p?.hasWcs) { ra = raFmt(p.raStr); dec = decFmt(p.decStr); }
+    const cd = info.wcs.cd, sc = Math.sqrt(Math.abs(cd[0][0] * cd[1][1] - cd[0][1] * cd[1][0])) * 60; // arcmin per px
+    const am = (/** @type {number} */ n) => (n * sc >= 1 ? (n * sc).toFixed(1) + '′' : (n * sc * 60).toFixed(0) + '″');
+    fov = `${am(w)} × ${am(h)}`;
+  }
+  const st = params.stg;
+  const eqs = [];
+  if (st.bg) eqs.push('sky gradient removed (plane fit)');
+  if (st.dn && params.dn) eqs.push(`denoise where faint   σ ${params.dn.toFixed(2)}`);
+  if (st.sp && params.shp) eqs.push(`sharpen where bright   η ${params.shp.toFixed(2)}`);
+  if (st.sr && params.sr) eqs.push(`stars removed (grey opening)   ρ ${params.sr.toFixed(2)}`);
+  eqs.push(`v = (x − b)/(w − b) · 2^ε   ε ${signed(params.ex)}`);
+  if (params.sky) eqs.push(`sky level   k ${(0.03 * params.sky).toFixed(3)}`);
+  eqs.push(st.co ? 'rgb = Σ W(λ) v, shortest λ = blue' : 'monochrome: rgb = Σ v');
+  if (st.wm && params.tmp) eqs.push(`warmth   τ ${signed(params.tmp)}`);
+  if (st.st) eqs.push(`${params.st} stretch   β ${fmt(params.soft)}${params.pc ? ', color kept' : ''}`);
+  if (st.sa) eqs.push(`chroma   χ ${params.sat.toFixed(2)}`);
+  if (st.sh && params.sh) eqs.push(`shadows   γ ${signed(params.sh)}`);
+  if (st.hl) eqs.push(`highlight knee   κ ${params.hl.toFixed(2)}`);
+  if (st.vg && params.vig) eqs.push(`vignette   ν ${params.vig.toFixed(2)}`);
+  return {
+    title: ds.title, sub: info.region.name, synthetic: !!ds.synthetic,
+    label: ds.label || 'synthetic data · not a real observation', credit: ds.credit, date: ds.date || '',
+    ra, dec, fov, size: `${w} × ${h}`,
+    filters: info.channels.map((/** @type {any} */ c, /** @type {number} */ i) => ({
+      name: c.filter, um: c.wavelengthUm || 0, rgb: params.ch[i].on ? hueRGB(st.co ? params.ch[i].h : -1) : [0.3, 0.3, 0.3] })),
+    recipe: [['stretch', `${params.st} β ${fmt(params.soft)}`], ['exposure', `${signed(params.ex)} stops`]],
+    eqs, url: location.host,
+  };
+}
+
+let plateStyle = localStorage.getItem('plate') || 'night';
+async function openExport() {
+  if (!info) return;
+  closeSheets();
+  $('#exportSheet').hidden = false;
+  const [, , w, h] = frameRect(params).map(Math.round);
+  $('#exGo').textContent = `export ${w} × ${h} →`;
+  const box = $('#plates');
+  box.textContent = '';
+  /** @type {HTMLCanvasElement[]} */ const cvs = [];
+  for (const st of Plate.STYLES) {
+    const b = document.createElement('button');
+    b.setAttribute('role', 'radio');
+    b.dataset.s = st.id;
+    const cv = document.createElement('canvas');
+    cvs.push(cv);
+    b.append(cv);
+    b.insertAdjacentHTML('beforeend', `<span>${st.name}</span><small>${st.note}</small>`);
+    b.onclick = () => { plateStyle = st.id; localStorage.setItem('plate', st.id); markPlate(); };
+    b.ondblclick = () => doExport();
+    box.append(b);
+  }
+  markPlate();
+  // previews: a small server render of this exact frame, then each plate drawn around it
+  const [d, thumb] = await Promise.all([plateData(), (async () => {
+    const r = await fetch(`/api/export/${encodeURIComponent(info.key)}?bits=8&max=360`, { method: 'POST', body: JSON.stringify(params) });
+    return r.ok ? createImageBitmap(await r.blob()) : null;
+  })()]);
+  Plate.STYLES.forEach((st, i) => {
+    const L = Plate.layout(st.id, w, h), k = Math.min(360 / L.W, 220 / L.H), cv = cvs[i];
+    cv.width = Math.round(L.W * k);
+    cv.height = Math.round(L.H * k);
+    const g = /** @type {CanvasRenderingContext2D} */ (cv.getContext('2d'));
+    g.scale(k, k);
+    Plate.draw(g, st.id, L, w, h, d);
+    if (thumb) g.drawImage(thumb, L.x, L.y, w, h);
+  });
+}
+function markPlate() { $$('#plates button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.s === plateStyle))); }
+
+async function doExport(bits = 16) {
+  if (!info) return;
+  const [, , w, h] = frameRect(params).map(Math.round);
+  const style = plateStyle;
+  closeSheets();
+  toast(`rendering ${w} × ${h} at ${bits}-bit …`);
+  const t0 = performance.now();
+  let url = `/api/export/${encodeURIComponent(info.key)}?bits=${bits}`, body = JSON.stringify(params);
+  if (style !== 'none') try {
+    const L = Plate.layout(style, w, h);
+    const cv = new OffscreenCanvas(L.W, L.H);
+    const g = /** @type {any} */ (cv.getContext('2d'));
+    if (!g) { toast('This browser cannot draw a plate that large; try image only.'); return; }
+    Plate.draw(g, style, L, w, h, await plateData());
+    g.fillStyle = '#000';
+    g.fillRect(L.x, L.y, w, h); // the hole the server fills with the untouched pixels
+    const png = await cv.convertToBlob({ type: 'image/png' });
+    const b64 = await new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]); fr.readAsDataURL(png); });
+    url += '&plate=1';
+    body = `{"params":${body},"plate":"${b64}","x":${L.x},"y":${L.y},"style":"${style}"}`;
+  } catch {
+    toast('This browser could not draw a plate that large. Try "image only".');
+    return;
+  }
+  const r = await fetch(url, { method: 'POST', body, headers: { 'Content-Type': 'application/json' } }).catch(() => null);
+  if (!r || !r.ok) { toast('Export failed: ' + (r ? await r.text() : 'no connection')); return; }
+  const blob = await r.blob();
+  let name = (r.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/)?.[1] || 'roman.png';
+  if (style !== 'none') name = name.replace('.png', `_${style}.png`);
+  download(blob, name);
   toast(`saved ${name} · ${bytes(blob.size)} · ${((performance.now() - t0) / 1000).toFixed(1)} s`);
 }
-$('#btnExport').onclick = () => exportPNG(16);
+$('#btnExport').onclick = () => ($('#exportSheet').hidden ? openExport() : closeSheets());
+$('#exGo').onclick = () => doExport();
 
 async function share() {
   if (!info) return;
   writeHash();
+  const posted = lastPost && lastPost.params === JSON.stringify(params);
+  const url = posted ? `${location.origin}/p/${lastPost?.id}` : location.origin + location.pathname + location.hash + '&view=1';
   try {
-    await navigator.clipboard.writeText(location.href);
-    toast('Link copied. It reproduces this exact image.');
+    await navigator.clipboard.writeText(url);
+    toast(posted ? 'Gallery link copied.' : 'Link copied. It opens this exact image, view first, edit on request.');
   } catch { toast('Copy the address bar to share this recipe.'); }
 }
+
+// ---------- post to the gallery -------------------------------------------------------------
+
+/** @type {any} */ let me;
+async function whoami() {
+  if (me !== undefined) return me;
+  try { me = (await (await fetch('/api/me')).json()).user; } catch { me = null; }
+  return me;
+}
+async function openPost() {
+  if (!info) return;
+  closeSheets();
+  const sh = $('#postSheet');
+  sh.hidden = false;
+  const u = await whoami();
+  $('#postWho').innerHTML = u ? `posting as <a class="text" href="/u/${u.handle}">@${u.handle}</a>` :
+    `<a class="text accent" href="/login?next=${encodeURIComponent('/' + location.hash)}">log in or create an account</a> to post`;
+  $('#postGo').disabled = !u;
+  $('#postFrom').textContent = remixOf ? 'remix · credits the original' : '';
+  const [, , w, h] = frameRect(params);
+  $('#postSize').textContent = `${Math.round(w)} × ${Math.round(h)} px · ${info.dataset.synthetic ? (info.dataset.label || 'synthetic') : 'credit: ' + info.dataset.credit}`;
+  const t = $('#postTitle');
+  if (!t.value) t.value = info.region.name.toLowerCase() === 'all detectors' ? info.dataset.title : `${info.dataset.title}, ${info.region.name.toLowerCase()}`;
+  t.focus();
+  t.select();
+}
+async function doPost() {
+  const btn = $('#postGo');
+  btn.disabled = true;
+  btn.textContent = 'rendering…';
+  try {
+    const r = await fetch('/api/posts', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'roman' },
+      body: JSON.stringify({ key: info.key, params, title: $('#postTitle').value, remixOf }),
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    lastPost = { id: j.post.id, params: JSON.stringify(params) };
+    closeSheets();
+    toast('Posted to the gallery.', { label: 'view →', fn: () => { location.href = '/p/' + j.post.id; } });
+  } catch (e) {
+    toast('Could not post: ' + /** @type {Error} */ (e).message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'post →';
+  }
+}
+$('#btnPost').onclick = openPost;
+$('#postGo').onclick = doPost;
+$('#postTitle').addEventListener('keydown', (/** @type {KeyboardEvent} */ e) => { if (e.key === 'Enter') { e.preventDefault(); doPost(); } });
+
+// ---------- view mode: a shared link opens as a picture, not an editor ------------------------
+
+/** @param {boolean} on */
+function setViewing(on) {
+  $('#app').classList.toggle('viewing', on);
+  $('#viewBar').hidden = !on;
+  setInset();
+  if (viewer.fitted || on) viewer.fit();
+  if (!on && location.hash.includes('view=1')) writeHash();
+}
+$('#btnEdit').onclick = () => setViewing(false);
 $('#btnShare').onclick = share;
 $('#btnUndo').onclick = () => undoRedo(-1);
 $('#zoomPct').onclick = () => viewer.fit();
@@ -983,18 +1201,20 @@ addEventListener('resize', () => { setInset(); if (aspect !== 'none') updateCrop
 addEventListener('keydown', (e) => {
   const tgt = /** @type {HTMLElement} */ (e.target);
   if (intro) { if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); intro.skip(); } return; }
-  if (tgt.matches('input[type=number], select, input[type=text]')) return;
+  if (tgt.matches('input[type=number], select, input[type=text]')) { if (e.key === 'Escape') closeSheets(); return; }
   const mod = e.metaKey || e.ctrlKey;
   if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); undoRedo(e.shiftKey ? 1 : -1); return; }
   if (mod || e.altKey) return;
   if (e.key === '\\') { e.preventDefault(); compare(true); return; }
+  if (!$('#exportSheet').hidden && e.key === 'Enter' && !tgt.matches('button')) { e.preventDefault(); doExport(); return; }
   const pan = 80 * viewer.dpr;
   /** @type {Record<string, () => void>} */
   const keys = {
     g: () => setMode(mode === 'guided' ? 'geek' : 'guided'),
     d: () => ($('#picker').hidden ? openPicker() : closeSheets()),
-    e: () => exportPNG(16),
+    e: () => ($('#exportSheet').hidden ? openExport() : doExport()),
     s: share,
+    p: openPost,
     r: resetAuto,
     x: surprise,
     m: () => { if (!info) return; const ids = $$('#moods button').map((b) => b.dataset.mood); applyMood(ids[(ids.indexOf(params.mood) + 1) % ids.length]); },
@@ -1041,7 +1261,11 @@ setMode(mode);
 const fromHash = readHash();
 const last = (() => { try { return JSON.parse(localStorage.getItem('last') || 'null'); } catch { return null; } })();
 if (!fromHash && !localStorage.getItem('introSeen') && !reduceMotion) startIntro();
-if (fromHash) load(fromHash.d, fromHash.g, fromHash.recipe);
+if (fromHash) {
+  remixOf = fromHash.remix && /^[a-z2-9]{12}$/.test(fromHash.remix) ? fromHash.remix : null;
+  if (fromHash.view) setViewing(true);
+  load(fromHash.d, fromHash.g, fromHash.recipe);
+}
 else if (last) load(last.d, last.g);
 else load('synth-nebula', 'mosaic');
 addEventListener('hashchange', () => {

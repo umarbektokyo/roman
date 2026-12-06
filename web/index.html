@@ -5,7 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#050506">
 <title>Roman: develop a space photo</title>
-<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="manifest" href="/manifest.webmanifest">
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="app.css">
 </head>
@@ -30,9 +32,11 @@
       <span class="synth" id="synth" hidden>synthetic data · not a real observation</span>
     </div>
     <nav class="acts">
+      <a class="text" href="/feed" title="Gallery">gallery</a>
       <button class="text" id="btnData" title="Pick data (D)">data</button>
       <button class="text" id="btnShare" title="Copy a link to this exact image (S)">share</button>
-      <button class="text accent" id="btnExport" title="Export full-resolution 16-bit PNG (E)">export ↓</button>
+      <button class="text" id="btnExport" title="Export full resolution, with an optional info plate (E)">export</button>
+      <button class="text accent" id="btnPost" title="Post to the gallery (P)">post</button>
     </nav>
   </header>
 
@@ -58,9 +62,13 @@
       <div class="sl" data-k="sat" data-why="How strong the colors are. 0 is pure brightness, no color."><label><i>χ</i> chroma</label><input type="range" min="0" max="2.5" step="0.01"><output class="num"></output></div>
 
       <h4>form</h4>
-      <div class="sl" data-k="hl" data-why="Rolls off the brightest light so stars stay small and keep their color instead of turning into white discs."><label><i>κ</i> stars</label><input type="range" min="0" max="1" step="0.01"><output class="num"></output></div>
+      <div class="sl" data-k="hl" data-why="Rolls off the brightest light so stars stay small and keep their color instead of turning into white discs."><label><i>κ</i> highlights</label><input type="range" min="0" max="1" step="0.01"><output class="num"></output></div>
       <div class="sl" data-k="sh" data-why="Bends the tone curve: lifts (or sinks) faint light without moving black or white."><label><i>γ</i> shadows</label><input type="range" min="-1" max="1" step="0.01"><output class="num"></output></div>
       <div class="sl" data-k="dn" data-why="Smooths grain only where there is no real signal. Stars and edges are left alone."><label><i>σ</i> noise</label><input type="range" min="0" max="1" step="0.01"><output class="num"></output></div>
+      <div class="sl" data-k="shp" data-why="Crisps up detail, but only where there is real signal, so the noise in the dark sky does not grow."><label><i>η</i> sharpen</label><input type="range" min="0" max="1" step="0.01"><output class="num"></output></div>
+      <div class="sl" data-k="sr" data-why="Takes the stars out and keeps the gas and galaxies (a morphological opening). Slide part way to just quiet them. The first use takes a few seconds."><label><i>ρ</i> remove stars</label><input type="range" min="0" max="1" step="0.01"><output class="num"></output></div>
+      <div class="sl" data-k="sky" data-why="Moves the black point: right makes the empty sky darker, left lifts it to show faint light."><label><i>k</i> sky</label><input type="range" min="-1" max="1" step="0.01"><output class="num"></output></div>
+      <div class="sl" data-k="tmp" data-why="Shifts the whole picture cooler (left) or warmer (right). A look, not a measurement."><label><i>τ</i> warmth</label><input type="range" min="-1" max="1" step="0.01"><output class="num"></output></div>
       <div class="sl" data-k="vig" data-why="Darkens toward the corners of the frame and pulls the eye inward. A photographic choice, not data."><label><i>ν</i> vignette</label><input type="range" min="0" max="1" step="0.01"><output class="num"></output></div>
 
       <h4>frame</h4>
@@ -108,7 +116,7 @@
   <div class="sheet-head"><h2>data</h2><button class="text" data-close>close · esc</button></div>
   <div class="picker-body">
     <ol id="dsList" class="dslist"></ol>
-    <div id="dsDetail" class="dsdetail"></div>
+    <div class="dsright"><div id="skyMap"></div><div id="dsDetail" class="dsdetail"></div></div>
   </div>
 </div>
 
@@ -117,8 +125,9 @@
   <dl class="kv keys">
     <dt>G</dt><dd>guided / geek</dd>
     <dt>D</dt><dd>pick data</dd>
-    <dt>E</dt><dd>export 16-bit PNG</dd>
+    <dt>E</dt><dd>export: pick a plate, E again to save</dd>
     <dt>S</dt><dd>copy share link</dd>
+    <dt>P</dt><dd>post to the gallery</dd>
     <dt>R</dt><dd>reset to auto</dd>
     <dt>X</dt><dd>surprise palette</dd>
     <dt>M</dt><dd>next mood</dd>
@@ -132,6 +141,34 @@
     <dt>Esc</dt><dd>close</dd>
   </dl>
   <button class="text accent" id="btnReplay">replay intro</button>
+</div>
+
+<div id="postSheet" class="sheet narrow" hidden role="dialog" aria-label="Post to the gallery">
+  <div class="sheet-head"><h2>post</h2><button class="text" data-close>close · esc</button></div>
+  <div class="post-body">
+    <label for="postTitle">title</label>
+    <input id="postTitle" type="text" maxlength="80" autocomplete="off">
+    <p class="dim" id="postSize"></p>
+    <p class="dim" id="postFrom"></p>
+    <p class="dim" id="postWho"></p>
+    <button class="text accent go" id="postGo">post →</button>
+    <p class="faint">The server renders the picture from this recipe; others can open it and remix.</p>
+  </div>
+</div>
+
+<div id="exportSheet" class="sheet narrow" hidden role="dialog" aria-label="Export">
+  <div class="sheet-head"><h2>export</h2><button class="text" data-close>close · esc</button></div>
+  <div class="ex-body">
+    <div class="plates" id="plates" role="radiogroup" aria-label="Plate style"></div>
+    <p class="faint" id="exNote">Full resolution, 16-bit PNG. The picture's pixels are never changed: the plate is added around them.</p>
+    <button class="text accent go" id="exGo">export →</button>
+  </div>
+</div>
+
+<div id="viewBar" hidden>
+  <span class="vt"><b id="viewTitle"></b><span id="viewCredit"></span></span>
+  <a class="text" href="/feed">gallery</a>
+  <button class="text accent" id="btnEdit">edit this →</button>
 </div>
 
 <div id="toast" role="status" aria-live="polite"></div>

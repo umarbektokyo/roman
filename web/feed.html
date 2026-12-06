@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#050506">
+<!--og-->
+<title>Roman · gallery</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="/tokens.css">
+<link rel="stylesheet" href="/feed.css">
+</head>
+<body>
+<header class="bar">
+  <a class="word" href="/feed"><img src="/icon.svg" alt="" width="18" height="18">roman</a>
+  <nav class="tabs" id="tabs">
+    <a href="/feed" data-sort="new">new</a>
+    <a href="/feed?sort=top" data-sort="top">top</a>
+  </nav>
+  <span class="spacer"></span>
+  <a class="text" href="/" title="Open the editor (D)">develop</a>
+  <a class="text accent" id="who" href="/login">log in</a>
+</header>
+<main id="view" aria-live="polite"></main>
+<footer class="foot">
+  <span>Images rendered from public data. Synthetic and simulated data are always labeled.</span>
+  <button class="text" id="btnKeys" title="Shortcuts (?)">?</button>
+</footer>
+<div id="keys" class="sheet narrow" hidden role="dialog" aria-label="Shortcuts">
+  <div class="sheet-head"><h2>keys</h2><button class="text" data-close>close · esc</button></div>
+  <dl class="kv keys">
+    <dt>J · K</dt><dd>next · previous post</dd>
+    <dt>L</dt><dd>like</dd>
+    <dt>E</dt><dd>open in editor (remix)</dd>
+    <dt>D</dt><dd>develop your own</dd>
+    <dt>Esc</dt><dd>back to the gallery</dd>
+  </dl>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+<script type="module" src="/feed.js"></script>
+</body>
+</html>

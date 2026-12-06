@@ -126,6 +126,7 @@ func (o *OpenUniverse) ListRegions(ctx context.Context, datasetID string) ([]Reg
 				Width: o.n(), Height: o.n(),
 				Box:   [4]float64{float64(col-ouLo) / float64(n), float64(ouHi-row) / float64(n), 1 / float64(n), 1 / float64(n)},
 				Bytes: int64(len(ouFilters)) * int64(o.n()) * int64(o.n()) * 4,
+				Sky:   Corners(ouBlockWCS(col, row), ouN, ouN),
 			})
 		}
 	}
@@ -304,4 +305,17 @@ func writeAtomic(path string, b []byte) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// ouPitch: blocks of ouN px sit on a 2560 px pitch, all on one STG
+// projection (see docs/DATA_NOTES.md).
+const ouPitch = 2560
+
+// ouBlockWCS is a block's WCS from the grid alone, before any download. It is
+// in FITS orientation (y up); used for outlines, so the flip does not matter.
+func ouBlockWCS(col, row int) *wcs.TAN {
+	const cdelt = 1.0850694444444e-5
+	return &wcs.TAN{Proj: "STG", CRVal: [2]float64{9.55, -44.1},
+		CRPix: [2]float64{15424.5 - 1 - float64(ouPitch*(col-ouLo)), 15424.5 - 1 - float64(ouPitch*(row-ouLo))},
+		CD:    [2][2]float64{{-cdelt, 0}, {0, cdelt}}}
 }

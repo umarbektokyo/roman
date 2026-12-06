@@ -200,6 +200,38 @@ input[type=checkbox] { accent-color: var(--accent); justify-self: start; margin:
   transition: opacity var(--t-med) var(--ease); display: flex; gap: var(--s3); align-items: center; white-space: nowrap; }
 #toast.on { opacity: 1; pointer-events: auto; }
 
+/* edge lines: thirds and corner marks inside the frame */
+#frame { background:
+  linear-gradient(var(--hair), var(--hair)) 33.333% 0 / 1px 100% no-repeat,
+  linear-gradient(var(--hair), var(--hair)) 66.667% 0 / 1px 100% no-repeat,
+  linear-gradient(var(--hair), var(--hair)) 0 33.333% / 100% 1px no-repeat,
+  linear-gradient(var(--hair), var(--hair)) 0 66.667% / 100% 1px no-repeat; }
+#frame::before, #frame::after { content: ""; position: absolute; inset: -5px; pointer-events: none;
+  background:
+    linear-gradient(var(--text), var(--text)) 0 0 / 14px 1px no-repeat, linear-gradient(var(--text), var(--text)) 0 0 / 1px 14px no-repeat,
+    linear-gradient(var(--text), var(--text)) 100% 0 / 14px 1px no-repeat, linear-gradient(var(--text), var(--text)) 100% 0 / 1px 14px no-repeat; }
+#frame::after { transform: scaleY(-1); }
+
+/* post sheet */
+.post-body { padding: var(--s2) var(--s5); display: grid; gap: var(--s3); }
+.post-body label { color: var(--text-dim); font-size: var(--fs-s); }
+.post-body input { background: transparent; border: 0; border-bottom: 1px solid var(--hair-hi); padding: 6px 0; font-size: var(--fs-l); outline: none; border-radius: 0; }
+.post-body input:focus { border-bottom-color: var(--accent); }
+.post-body p { margin: 0; font-size: var(--fs-s); }
+.post-body p:empty { display: none; }
+.dim { color: var(--text-dim); }
+.faint { color: var(--text-faint); }
+a.text { text-decoration: none; }
+.caption:empty { display: none; }
+
+/* view mode: a shared picture first, the editor on request */
+#app.viewing #panel, #app.viewing #foot, #app.viewing .acts { opacity: 0; pointer-events: none; }
+#viewBar { position: fixed; z-index: 6; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: var(--s5);
+  padding: var(--s4) var(--s5) calc(var(--s4) + env(safe-area-inset-bottom)); background: linear-gradient(to top, var(--scrim), transparent); }
+#viewBar .vt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#viewBar b { font-weight: var(--w-medium); font-size: var(--fs-l); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#viewBar .vt span { color: var(--text-dim); font-size: var(--fs-s); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
 /* first-open intro: the canvas develops underneath; words float over it */
 #app.intro #panel, #app.intro #top, #app.intro #foot, #app.intro #loader { opacity: 0; pointer-events: none; }
 #intro { position: fixed; inset: 0; z-index: 15; opacity: 0; transition: opacity var(--t-slow) var(--ease);
@@ -242,8 +274,61 @@ input[type=checkbox] { accent-color: var(--accent); justify-self: start; margin:
   #app.looking #panel, #app.looking #foot { opacity: 1; }
   .caption { position: static; background: none; min-height: 0; }
   .sl { height: 36px; grid-template-columns: 92px 1fr 48px; }
-  input[type=number], select { font-size: 16px; }
+  input[type=number], select, .post-body input { font-size: 16px; }
+  #app.viewing #panel, #app.viewing #foot { display: none; }
+  .acts { gap: var(--s3); }
+  #btnShare { display: none; }
   .picker-body { display: block; overflow-y: auto; }
   .sheet-head { padding: var(--s4); }
   .picker-body { padding: 0 var(--s4) var(--s4); }
+}
+
+/* export: plate styles as small prints */
+.ex-body { padding: var(--s2) var(--s5); display: grid; gap: var(--s4); overflow-y: auto; }
+.plates { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); }
+.plates button { background: none; border: 1px solid transparent; padding: var(--s2); cursor: pointer; text-align: left; color: var(--text-dim);
+  display: grid; gap: var(--s1); transition: border-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.plates button:hover { color: var(--text); }
+.plates button[aria-checked="true"] { border-color: var(--accent); color: var(--text); }
+.plates canvas { width: 100%; height: 110px; object-fit: contain; display: block; background: rgba(255, 255, 255, 0.03); }
+.plates small { color: var(--text-faint); font-size: var(--fs-xs); line-height: 1.35; }
+
+/* sky map in the data picker */
+.dsright { overflow-y: auto; min-height: 0; }
+.dsright .dsdetail { overflow: visible; }
+.skymap { position: relative; max-width: 880px; }
+.skymap svg { display: block; width: 100%; height: min(48vh, 460px); }
+.skymap .rim { fill: rgba(255, 255, 255, 0.015); stroke: var(--hair-hi); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.skymap .grat { fill: none; stroke: var(--hair); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.skymap .grat.zero { stroke: var(--hair-hi); }
+.skymap .mw { fill: none; stroke: rgba(233, 196, 106, 0.16); stroke-width: 4; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.skymap .ecl { fill: none; stroke: var(--hair-hi); stroke-width: 1; stroke-dasharray: 2 4; vector-effect: non-scaling-stroke; }
+.skymap .lab { fill: var(--text-faint); font: 5.5px var(--font-ui); }
+.skymap svg[viewBox^="0 "] .lab { font-size: 9.5px; }
+.skymap .mwl { fill: rgba(233, 196, 106, 0.55); }
+.skymap .ds { cursor: pointer; outline: none; }
+.skymap .ds .hit { fill: transparent; }
+.skymap .ds .ring { fill: none; stroke: var(--accent); stroke-width: 1.2; vector-effect: non-scaling-stroke; transition: r var(--t-fast) var(--ease); }
+.skymap .ds.syn .ring { stroke: var(--warn); }
+.skymap .ds:hover .ring, .skymap .ds:focus-visible .ring { r: 5; }
+.skymap .ds .dl { fill: var(--text-dim); font: 6px var(--font-ui); }
+.skymap .ds:hover .dl { fill: var(--text); }
+.skymap .reg { cursor: pointer; outline: none; }
+.skymap .reg path { fill: rgba(255, 255, 255, 0.012); stroke: var(--hair-hi); stroke-width: 1; vector-effect: non-scaling-stroke; transition: fill var(--t-fast) var(--ease); }
+.skymap .reg.has path { fill: rgba(169, 196, 255, 0.06); }
+.skymap .reg:hover path, .skymap .reg:focus-visible path { fill: rgba(255, 255, 255, 0.08); stroke: var(--text-dim); }
+.skymap .reg.sel path { stroke: var(--accent); stroke-width: 1.5; }
+.skymap .reg .dot { fill: var(--accent); }
+.skymap .reg .rl { fill: var(--text-faint); font: 10px var(--font-ui); pointer-events: none; }
+.skymap .scale line, .skymap .compass line { stroke: var(--text-dim); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.sky-bar button { white-space: nowrap; }
+.sky-bar { display: flex; gap: var(--s4); align-items: baseline; font-size: var(--fs-s); color: var(--text-faint); margin-top: var(--s1); }
+.sky-tip { position: absolute; z-index: 2; width: 200px; pointer-events: none; background: var(--sheet); border: 1px solid var(--hair);
+  padding: var(--s2); display: grid; gap: 2px; font-size: var(--fs-s); color: var(--text-dim); }
+.sky-tip img { width: 100%; height: auto; display: block; margin-bottom: var(--s1); background: #000; }
+.sky-tip b { color: var(--text); font-weight: var(--w-regular); font-size: var(--fs-m); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 760px) {
+  .dsright { overflow: visible; }
+  .skymap svg { height: auto; aspect-ratio: 2 / 1.1; }
+  .sky-tip { display: none; }
 }

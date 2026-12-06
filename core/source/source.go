@@ -37,6 +37,22 @@ type Region struct {
 	Height  int        `json:"height"`
 	Box     [4]float64 `json:"box"` // x, y, w, h
 	Bytes   int64      `json:"bytes"`
+	// Sky is the region's outline on the sky, corners as [RA, Dec] in degrees
+	// (empty when the data has no WCS).
+	Sky [][2]float64 `json:"sky,omitempty"`
+}
+
+// Corners returns the sky outline of a w × h image with this WCS.
+func Corners(t *wcs.TAN, w, h int) [][2]float64 {
+	if t == nil {
+		return nil
+	}
+	out := make([][2]float64, 0, 4)
+	for _, c := range [][2]float64{{-0.5, -0.5}, {float64(w) - 0.5, -0.5}, {float64(w) - 0.5, float64(h) - 0.5}, {-0.5, float64(h) - 0.5}} {
+		ra, dec := t.PixToWorld(c[0], c[1])
+		out = append(out, [2]float64{ra, dec})
+	}
+	return out
 }
 
 // Channel is one filter's image, row-major, NaN where there is no data.

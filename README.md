@@ -1,8 +1,15 @@
 # roman
 
-Turn Nancy Grace Roman Space Telescope data into a good-looking color photo, with no astronomy knowledge needed. Pick a date, a dataset and a region; the app fetches it, removes the sky glow, maps each infrared filter to a color, and develops it into an image that looks right before you touch anything. **Guided** mode is one light pad (exposure up/down, contrast left/right), a spectrum ribbon where each filter is a draggable color node, moods, hue shift, chroma, stars, shadows, noise and vignette, a crop frame (1:1, 4:5, 3:2, 16:9, phone) that export follows, a ⁂ surprise palette, and hold \ to compare with auto. Point at any control and a one-line caption says what it does. **Geek** mode shows the real pipeline: histograms, black/white points, stretch function, filter→color mapping, stage toggles, and per-pixel raw/calibrated values with RA/Dec.
+Turn Nancy Grace Roman Space Telescope data into a good-looking color photo, with no astronomy knowledge needed, and share it in a gallery. Live at **https://roman.umarbek.dev**.
 
-Until real Roman science data reaches MAST, the app runs on **synthetic** Roman-like data (always labeled as such) and on **press images** you drop into a folder.
+Pick a dataset and a region on the sky map. The app fetches it, removes the sky glow, maps each infrared filter to a color, and develops it into an image that looks right before you touch anything.
+
+- **Guided** mode: a light pad (exposure up/down, contrast left/right), a spectrum ribbon where each filter is a draggable color node, moods, hue shift, chroma, highlights, shadows, noise, sharpen, star removal, sky level, warmth and vignette. A crop frame (1:1, 4:5, 3:2, 16:9, phone) fills itself with the picture and shows thirds lines. "surprise" picks a palette; hold `\` to compare with auto. Point at any control and a one-line caption says what it does.
+- **Geek** mode shows the real pipeline as equations, in order. Click a line to switch that stage off. It also has histograms with draggable black/white points, the stretch curve, numeric inputs for every parameter, and raw/calibrated values with RA/Dec under the cursor.
+- **Gallery**: post a picture with a handle and password, like and remix other people's, open a picture by its link (`/p/<id>`) as a print on a wall, then "edit this" to open the recipe in the editor.
+- **Export**: full resolution, 16-bit PNG, optionally on an information plate (night strip, paper print, or a spec sheet with the data and the math). The picture's pixels are never changed; the plate is added around them.
+
+Real Roman science data isn't public yet (first images: 7 Dec 2026). Until then the app runs on **OpenUniverse 2024**, NASA's simulation of Roman's wide survey, on **synthetic** Roman-like data, and on **press images** you drop into a folder. Simulated and synthetic data are always labeled, in the UI, the gallery and every export.
 
 ## Quick start
 
@@ -10,84 +17,127 @@ Until real Roman science data reaches MAST, the app runs on **synthetic** Roman-
 make dev          # http://localhost:8080, generates the synthetic demo data on first load (~3 s)
 make test         # gofmt check, go vet, all tests
 make build        # static binary in bin/roman
+cp .env.example .env && chmod 600 .env   # optional: see Settings
 docker compose up --build
 ```
 
-To try press images: put PNG/JPEG files in `data/images/`, optionally with a `<file>.json` sidecar (`title`, `date`, `description`, `credit`). TIFF isn't decoded yet. On macOS: `sips -s format png in.tif --out data/images/out.png`.
+The first open of an OpenUniverse block downloads about 140 MB from NASA/IPAC IRSA's public S3 bucket (free, no account) and caches it in `data/openuniverse/`.
 
-To try real ASDF files: put them in `data/asdf/<dataset-name>/`, then run `go run ./tools/asdfinfo <file>` first and read the "Real data" section below.
+To try press images: put PNG/JPEG files in `data/images/`, optionally with a `<file>.json` sidecar (`title`, `date`, `description`, `credit`). To try real ASDF files: put them in `data/asdf/<dataset-name>/`, run `go run ./tools/asdfinfo <file>` first and read "Real data" below.
 
 ## Settings
 
 | Flag | Env | Default | What |
 |---|---|---|---|
 | `-addr` | `ADDR` | `:8080` | listen address |
-| `-data` | `DATA_DIR` | `data` | data root: `synth/`, `asdf/`, `images/` |
+| `-data` | `DATA_DIR` | `data` | data root: `synth/`, `asdf/`, `images/`, `openuniverse/`, `social/` |
 | `-healthcheck` | | | probe `/healthz` on `-addr` and exit 0/1 (for the scratch image) |
+| | `ROMAN_SESSION_KEY` | generated | HMAC key for login cookies, at least 32 characters. If unset, one is generated in `data/social/session.key`. |
+| | `ROMAN_ADMIN` | (none) | handle of the admin account (may delete any post and reset passwords) |
+| | `ROMAN_ADMIN_PASSWORD` | (none) | creates the admin account with this password on first start, if the handle is free |
 
-There are no secrets and no login: all data is public and read-only.
+Secrets go in `.env` (mode 600, git- and docker-ignored). `.env.example` lists the names with blank values.
+
+## Accounts and login
+
+- Sign up with a handle (3–20 of `a–z 0–9 _`) and a password (10+ characters). There is no email, so there is no self-service reset: the admin can reset a password and hand over the new one.
+- Passwords are stored as PBKDF2-SHA256 with 600 000 iterations and a random salt.
+- The session is an HMAC-signed cookie (`HttpOnly`, `Secure` behind HTTPS, `SameSite=Lax`). It renews on use and expires after 90 days unused. Changing your password signs out your other devices.
+- Every request that changes something must carry `X-Requested-With: roman`, which other sites can't send.
+- Limits: 5 wrong passwords per handle per 15 minutes (then a lockout), 30 login tries and 5 signups per IP per hour, 30 posts per day, and likes are rate-limited too. Behind Cloudflare the client IP comes from `CF-Connecting-IP`.
+- Some handles are reserved (`nasa`, `stsci`, `admin`, …) so nobody can impersonate them.
 
 ## How it works
 
 ```
-Source (synthetic | asdf | image) → Frame: N float32 channels + WCS
+Source (openuniverse | synthetic | asdf | image) → Frame: N float32 channels + WCS
   → pipeline.Prepare (server, once): fill hot pixels, fit and remove sky plane, stats, histograms
-  → pyramid of 512² float16 tiles (all channels per tile)
+  → pyramid of 512² tiles (all channels per tile); a starless pyramid too, built on first use
   → browser loads only visible tiles into WebGL2 texture arrays
-  → fragment shader: denoise → black/white → filters→color → stretch → saturation → shadows → highlight roll-off → vignette
-Export: the same params go to the server, which runs core/pipeline.Render at full resolution → 16-bit PNG.
+  → shader: denoise · sharpen → star removal → black/white · exposure · sky level → filters→color → warmth
+            → stretch → chroma → shadows → highlight roll-off → vignette
+Export and gallery posts: the same recipe runs through core/pipeline.Render on the server at full resolution.
 ```
 
-- **One pipeline, two implementations.** `web/gl.js` (GPU, live) and `core/pipeline/render.go` (Go, export and golden tests) do the same math. Measured parity on the synthetic nebula: mean difference 0.007/255 with float16 tiles; 0.62/255 (max 7) with 8-bit tiles plus shadows, vignette and crop.
-- **Auto defaults.** Black is set so the empty sky sits at the same low level in every filter, which makes the sky neutral. White is the 99.95th percentile. asinh softening is solved so the sky lands at 9% brightness.
-- **Color.** Roman sees infrared, so there is no "true color". Filters get hues by wavelength order (shortest blue, longest red), weighted so equal signal in every filter comes out white. Moods change the hue range.
-- **Phones get 8-bit tiles.** On touch screens, save-data or 2g/3g, tiles come asinh-companded to 8 bits (`?q=8`): ~0.45 MB instead of ~1.9 MB gzipped per tile, with no visible difference. Override with `?q=8` or `?q=16` on the page URL.
-- **First-open intro.** About 15 s, skippable (button, Esc, Enter), never shown with reduced motion: the real frame goes from raw linear counts to a stretch to color. Replay it from the `?` sheet.
-- **Recipe links.** The URL fragment holds dataset, region and all params (`#d=…&g=…&p=<base64 JSON>`). Opening it reproduces the image. Exports carry the same recipe in a PNG text chunk.
-- **Credit.** Every frame carries its credit into the footer and the export metadata. Synthetic data is labeled in the UI and in exports (`Disclaimer` chunk).
+- **One pipeline, two implementations.** `web/gl.js` (GPU, live) and `core/pipeline/render.go` (Go, exports, posts and golden tests) do the same math. Measured parity: 0.73/255 mean difference with 8-bit tiles and denoise, sharpen, star removal, warmth and sky all on.
+- **Auto defaults.** Black is set so the empty sky sits at the same low level in every filter, which makes it neutral. White is the 99.95th percentile. The asinh softening is solved so the sky lands at 9% brightness.
+- **Color.** Roman sees infrared, so there is no "true color". Filters get hues by wavelength order (shortest blue, longest red), weighted so equal signal in every filter comes out white.
+- **Star removal** is a grey morphological opening (erode then dilate, radius about 0.25″) applied only where a star stands out more than 5σ, so noise and nebulae stay. Very large or saturated star clusters only partly go away.
+- **Sky map.** Every region knows its outline on the sky. The data picker shows them on a Hammer-Aitoff map of the whole sky (with the Milky Way and the ecliptic), then zooms into a dataset's blocks. Hovering a block shows the newest gallery picture made there. These are the footprints of the data on this server, not Roman's survey plan.
+- **Phones get 8-bit tiles** (`?q=8`, asinh-companded): ~0.45 MB instead of ~1.9 MB per tile, no visible difference.
+- **Recipe links.** The URL fragment holds dataset, region and all params (`#d=…&g=…&p=<base64 JSON>`). Add `&view=1` to open it as a picture first. Exports carry the recipe in a PNG text chunk.
+- **Credit.** Every frame carries its credit into the footer, the gallery and exports.
+
+## How it talks to other sites
+
+- **NASA/IPAC IRSA** (`nasa-irsa-simulations.s3.amazonaws.com`, public, free): the OpenUniverse 2024 coadds. The app reads the FITS header with an HTTP range request, then downloads only the science plane of each filter (about 29 MB of each 490 MB file). It identifies itself as `roman-photo/1` and downloads one block at a time.
+- Nothing else. There's no analytics and no third-party script; fonts are the system's.
 
 ## API
 
 | | |
 |---|---|
 | `GET /api/datasets` | datasets, newest first |
-| `GET /api/datasets/{id}/regions` | regions with footprint boxes, sizes, filters |
+| `GET /api/datasets/{id}/regions` | regions with footprint boxes, sky outlines, sizes and filters |
 | `GET /api/load?dataset=&region=` | server-sent events: `progress` … `ready` (FrameInfo) or `fail` |
-| `GET /api/tile/{key}/{z}/{x}/{y}` | float16 tile, channel-major, gzip; `?q=8` for 8-bit asinh-coded (decode with FrameInfo `q8`: 0 = gap, else lo + k·sinh((code−1)/254·a)) |
+| `GET /api/tile/{key}/{z}/{x}/{y}` | float16 tile, gzip; `?q=8` for 8-bit asinh-coded; `?layer=s` for the starless layer |
 | `GET /api/pixel/{key}?x=&y=` | raw and calibrated values per filter, RA/Dec |
-| `POST /api/export/{key}?bits=16\|8` | body: params JSON → PNG |
+| `POST /api/export/{key}?bits=16\|8` | body: recipe JSON → PNG. `?plate=1`: body `{params, plate (PNG, base64), x, y, style}` mounts the image on the plate. `?max=N` shrinks (previews). |
+| `GET /api/me` · `POST /api/signup\|login\|logout\|password` | account |
+| `GET /api/feed?sort=new\|top&user=&offset=&limit=` | gallery, `{posts, next}` |
+| `GET /api/sky/{dataset}` | newest post and post count per region |
+| `GET /api/posts/{id}` · `POST /api/posts` · `DELETE /api/posts/{id}` · `POST /api/posts/{id}/restore\|like` | posts |
+| `GET /img/{id}.jpg` · `/img/{id}.t.jpg` | post image (1600 px) and thumbnail (640 px) |
 
 ## Real data: status and plan
 
-Checked 2026-12-06: Roman launched 30 Aug 2026, but MAST has no public flight science data yet. Details and sources are in [docs/DATA_NOTES.md](docs/DATA_NOTES.md).
+Checked 2026-12-06: Roman launched in 2026, but MAST has no public flight science data yet. The first images are to be shown on 7 Dec 2026 and go to MAST without a proprietary period. Details and sources are in [docs/DATA_NOTES.md](docs/DATA_NOTES.md).
 
-- `image` adapter: **works**. Tested on our own PNG only, not yet on a NASA press image.
-- `asdf` adapter: **works on our synthetic files and on files written by the Python `asdf` library** (raw, zlib, bzip2, big-endian, astropy quantities). **Not yet run on a real Roman file.** Real `gwcs` WCS is not evaluated (see PLAN.md). lz4 compression is not supported.
-- `mast` adapter: not written. It will cache downloads under `data/`, identify itself in the User-Agent and rate-limit.
+- `openuniverse` adapter: **works** on the real files (FITS, STG projection). The data is a simulation and is labeled so.
+- `image` adapter: **works**. Tested on our own PNG only.
+- `asdf` adapter: **works on our synthetic files and on files written by the Python `asdf` library.** Not yet run on a real Roman file. Real `gwcs` WCS isn't evaluated. lz4 compression isn't supported.
+- `mast` adapter: not written. It waits for the first real files, so the format is learned from them and not guessed.
 
 ## Data and backups
 
-`data/` is a cache: `synth/` can be regenerated (`make synth`), and `images/` and `asdf/` hold your own inputs. Nothing else is stored. Prepared frames live in memory (last 3).
+| Path | What | Back up? |
+|---|---|---|
+| `data/social/social.json` | accounts and posts (mode 600) | **yes** |
+| `data/social/img/` | rendered post images | yes (they can't be re-rendered once the source frame changes) |
+| `data/social/session.key` | generated cookie key, if `ROMAN_SESSION_KEY` is unset | yes, or logins reset |
+| `data/openuniverse/` | download cache | no |
+| `data/synth/` | generated demo data | no (`make synth`) |
+| `data/images/`, `data/asdf/` | your own inputs | yours |
+
+Prepared frames live in memory, up to about 1 GB, least recently used first.
 
 ## Files
 
 | Path | What |
 |---|---|
 | `cmd/roman` | the binary: server + embedded UI |
-| `core/asdf` | ASDF reader/writer |
-| `core/source` | `Source` interface, registry, adapters: `synthetic.go`, `asdfdir.go`, `image.go` |
-| `core/synth` | synthetic sky generator and ASDF writer |
-| `core/pipeline` | prepare, auto params, reference render, tiles, float16 |
-| `core/color` | filter wavelengths, moods, hue weights |
-| `core/wcs` | TAN projection, RA/Dec formatting |
-| `core/export` | PNG with text chunks |
-| `server` | HTTP API |
-| `web` | `index.html`, `app.js` (UI glue), `intro.js` (first-open intro), `gl.js` (renderer + shader), `tokens.css`, `app.css` |
-| `tools/synth` · `tools/render` · `tools/asdfinfo` | write demo data · render to PNG from the CLI · dump an ASDF tree |
-| `docs/PLAN.md` · `docs/DATA_NOTES.md` | decisions, risks · what we know about the data |
+| `core/asdf` · `core/fits` | ASDF reader/writer · FITS header and plane reader |
+| `core/source` | `Source` interface, registry, adapters: `openuniverse.go`, `synthetic.go`, `asdfdir.go`, `image.go` |
+| `core/synth` | synthetic sky generator |
+| `core/pipeline` | prepare, auto params, reference render, star removal, tiles, float16 |
+| `core/color` · `core/wcs` | filter wavelengths and hues · TAN/STG projections |
+| `core/export` | PNG with text chunks, JPEG, mounting on a plate |
+| `server` | data API, tiles, exports |
+| `social` | accounts, sessions, posts, likes, gallery pages |
+| `web` | `index.html` + `app.js` (editor), `gl.js` (renderer + shader), `intro.js`, `plate.js` (export plates), `skymap.js`, `feed.html` + `feed.js` (gallery), `tokens.css`, icons and manifest |
+| `tools/synth` · `tools/render` · `tools/asdfinfo` · `tools/icon` | demo data · CLI render · dump an ASDF tree · draw the icon PNGs |
+| `docs/PLAN.md` · `docs/DATA_NOTES.md` | decisions · what we know about the data |
 
 ## Dependencies
 
 - `go.yaml.in/yaml/v3`: ASDF trees are full YAML 1.1 with tags, and hand-parsing that is unreasonable.
 
 Frontend: none. Plain ES modules, no build step.
+
+## Credit
+
+Data: NASA, STScI. Simulated data: OpenUniverse 2024 (OpenUniverse et al. 2025), NASA/IPAC IRSA, doi:10.26131/IRSA569.
+
+## License
+
+MIT. The data keeps its own terms: NASA data is public domain; OpenUniverse 2024 is credited above.

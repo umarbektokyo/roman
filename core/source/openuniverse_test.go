@@ -107,3 +107,15 @@ func TestOpenUniverse(t *testing.T) {
 		t.Errorf("missing file: %v", err)
 	}
 }
+
+func TestOUBlockOutline(t *testing.T) {
+	// block (12,12)'s centre must land on IRSA's published centre
+	ra, dec := ouBlockWCS(12, 12).PixToWorld(1343.5, 1343.5)
+	if math.Abs(ra-9.76330352) > 2e-4 || math.Abs(dec+44.2525849) > 2e-4 {
+		t.Errorf("centre %.5f %.5f", ra, dec)
+	}
+	regs, _ := (&OpenUniverse{}).ListRegions(context.Background(), ouID)
+	if len(regs) != 144 || len(regs[0].Sky) != 4 {
+		t.Fatal(len(regs))
+	}
+}

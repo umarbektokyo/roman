@@ -4,6 +4,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/umarbektokyo/roman/core/source"
 	"github.com/umarbektokyo/roman/server"
+	"github.com/umarbektokyo/roman/social"
+	"github.com/umarbektokyo/roman/web"
 )
 
 func main() {
@@ -36,6 +39,25 @@ func main() {
 		source.NewSynthetic(filepath.Join(*dataDir, "synth")),
 		&source.OpenUniverse{Root: filepath.Join(*dataDir, "openuniverse"), Client: &http.Client{Timeout: 10 * time.Minute}},
 	)
+	if k := os.Getenv("ROMAN_SESSION_KEY"); k != "" && len(k) < 32 {
+		log.Fatal("ROMAN_SESSION_KEY must be at least 32 characters (or empty to generate one in data/social)")
+	}
+	page, err := fs.ReadFile(web.FS, "feed.html")
+	if err != nil {
+		log.Fatal(err)
+	}
+	soc, err := social.New(social.Config{
+		Dir:           filepath.Join(*dataDir, "social"),
+		Key:           []byte(os.Getenv("ROMAN_SESSION_KEY")),
+		Admin:         os.Getenv("ROMAN_ADMIN"),
+		AdminPassword: os.Getenv("ROMAN_ADMIN_PASSWORD"),
+		Render:        srv.RenderRecipe,
+		Page:          page,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	soc.Register(srv.Mux())
 	log.Printf("roman listening on %s (data: %s)", *addr, *dataDir)
 	log.Fatal(http.ListenAndServe(*addr, srv))
 }

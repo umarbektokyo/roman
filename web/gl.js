@@ -25,6 +25,7 @@ const FS = `#version 300 es
 precision highp float;
 precision highp sampler2DArray;
 uniform sampler2DArray uTex;
+uniform sampler2DArray uTexS;    // starless layer (same tile), used when uStars > 0
 uniform int uN;
 uniform float uBlack[${MAXC}];
 uniform float uWhite[${MAXC}];
@@ -35,7 +36,8 @@ uniform bool uQ;                 // 8-bit asinh-coded tiles (see pipeline.Tile8)
 uniform float uQLo[${MAXC}];
 uniform float uQK[${MAXC}];
 uniform float uQA[${MAXC}];
-uniform float uShadow, uVig;
+uniform float uShadow, uVig, uStars, uSharp, uWarm, uSkyK;
+uniform bool uStSat, uStSh, uStVg, uStSp, uStWm;
 uniform vec4 uFrame;             // output frame in image px: vignette is centered on it
 uniform float uExpo, uSoft, uSat, uHL, uDenoise, uTexel;
 uniform vec2 uUVMax;            // last valid texel center: no bleeding into padding
@@ -53,13 +55,14 @@ float stretchFn(float x) {
   return x;
 }
 
-float fetchRaw(vec2 uv, int c) {
-  float s = texture(uTex, vec3(uv, float(c))).r;
+float decode(float s, int c) {
   if (!uQ) return s;
   float code = s * 255.0;
   if (code < 0.5) return -65504.0;  // gap
   return uQLo[c] + uQK[c] * sinh((code - 1.0) / 254.0 * uQA[c]);
 }
+float fetchRaw(vec2 uv, int c) { return decode(texture(uTex, vec3(uv, float(c))).r, c); }
+float fetchStarless(vec2 uv, int c) { return decode(texture(uTexS, vec3(uv, float(c))).r, c); }
 
 void main() {
   vec3 rgb = vec3(0.0);
@@ -68,7 +71,8 @@ void main() {
     vec2 uv = min(vUV, uUVMax);
     float raw = fetchRaw(uv, c);
     if (raw < -1e4) { o = vec4(uGap, 1.0); return; } // gap marker (see pipeline.GapValue)
-    if (uStDn && uDenoise > 0.0) {
+    bool dnOn = uStDn && uDenoise > 0.0, spOn = uStSp && uSharp > 0.0;
+    if (dnOn || spOn) {
       float sum = 0.0, cnt = 0.0;
       for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
         float v = fetchRaw(min(uv + vec2(float(dx), float(dy)) * uTexel, uUVMax), c);
@@ -76,12 +80,16 @@ void main() {
       }
       float mean = sum / cnt;
       float snr = (mean - uBlack[c]) / (max(uSigma[c], 1e-12) * 6.0);
-      raw += (mean - raw) * uDenoise * (1.0 - smoothstep(0.3, 1.5, snr));
+      float sig = smoothstep(0.3, 1.5, snr), r0 = raw;
+      if (dnOn) raw += (mean - r0) * uDenoise * (1.0 - sig);  // smooth where faint
+      if (spOn) raw += (r0 - mean) * uSharp * 1.5 * sig;      // sharpen where there is signal
     }
+    if (uStars > 0.0) { float sl = fetchStarless(uv, c); raw = sl + (1.0 - uStars) * (raw - sl); }
     if (!uStBg) raw += uBg[c].x + uBg[c].y * vImg.x + uBg[c].z * vImg.y;
-    float v = (raw - uBlack[c]) / (uWhite[c] - uBlack[c]) * uExpo;
+    float v = ((raw - uBlack[c]) / (uWhite[c] - uBlack[c]) * uExpo - uSkyK) / (1.0 - uSkyK);
     rgb += uW[c] * v;
   }
+  if (uStWm && uWarm != 0.0) { rgb.r *= 1.0 + 0.3 * uWarm; rgb.b *= 1.0 - 0.3 * uWarm; }
   if (uStStretch) {
     if (uPreserve) {
       float I = (rgb.r + rgb.g + rgb.b) / 3.0;
@@ -91,9 +99,11 @@ void main() {
     }
   }
   rgb = max(rgb, 0.0);
-  float L = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
-  rgb = max(L + uSat * (rgb - L), 0.0);
-  if (uShadow != 0.0) {
+  if (uStSat) {
+    float L = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+    rgb = max(L + uSat * (rgb - L), 0.0);
+  }
+  if (uStSh && uShadow != 0.0) {
     vec3 y = min(rgb, 1.0);
     rgb += uShadow * 0.9 * y * (1.0 - y) * (1.0 - y);
   }
@@ -107,7 +117,7 @@ void main() {
     }
   }
   if (m > 1.0) rgb /= m;
-  if (uVig > 0.0) {
+  if (uStVg && uVig > 0.0) {
     vec2 q = (vImg - (uFrame.xy + uFrame.zw * 0.5)) / (uFrame.zw * 0.5);
     rgb *= 1.0 - uVig * smoothstep(0.25, 1.0, length(q) / sqrt(2.0));
   }
@@ -132,7 +142,7 @@ export function weights(hues, on) {
 /**
  * @typedef {{z:number,w:number,h:number}} LevelInfo
  * @typedef {{key:string,w:number,h:number,channels:{filter:string}[],levels:LevelInfo[],tileSize:number,scales:number[],stats:any[]}} FrameInfo
- * @typedef {{tex:WebGLTexture|null, state:'loading'|'ready'|'error', used:number, z:number, x:number, y:number}} Tile
+ * @typedef {{tex:WebGLTexture|null, state:'loading'|'ready'|'error', used:number, z:number, x:number, y:number, layer:string}} Tile
  */
 
 export class Viewer {
@@ -146,7 +156,8 @@ export class Viewer {
     /** @type {Record<string, WebGLUniformLocation|null>} */
     this.loc = {};
     const names = ['uRect', 'uUVScale', 'uCenter', 'uZoom', 'uCanvas', 'uTex', 'uN', 'uBlack', 'uWhite', 'uSigma', 'uW', 'uBg',
-      'uUVMax', 'uQ', 'uQLo', 'uQK', 'uQA', 'uShadow', 'uVig', 'uFrame', 'uExpo', 'uSoft', 'uSat', 'uHL', 'uDenoise', 'uTexel', 'uStretch', 'uPreserve', 'uStStretch', 'uStHL', 'uStBg', 'uStDn', 'uGap'];
+      'uUVMax', 'uQ', 'uQLo', 'uQK', 'uQA', 'uShadow', 'uVig', 'uFrame', 'uExpo', 'uSoft', 'uSat', 'uHL', 'uDenoise', 'uTexel', 'uStretch', 'uPreserve', 'uStStretch', 'uStHL', 'uStBg', 'uStDn', 'uGap',
+      'uTexS', 'uStars', 'uSharp', 'uWarm', 'uSkyK', 'uStSat', 'uStSh', 'uStVg', 'uStSp', 'uStWm'];
     for (const n of names) this.loc[n] = gl.getUniformLocation(this.prog, n);
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
@@ -305,12 +316,12 @@ export class Viewer {
     return out;
   }
 
-  /** @param {number} z @param {number} x @param {number} y */
-  #want(z, x, y) {
-    const k = `${z}/${x}/${y}`;
+  /** @param {number} z @param {number} x @param {number} y @param {string} [layer] '' or 's' (starless) */
+  #want(z, x, y, layer = '') {
+    const k = `${layer}${z}/${x}/${y}`;
     const t = this.tiles.get(k);
     if (t) { t.used = this.frameCount; return t; }
-    this.tiles.set(k, { tex: null, state: 'loading', used: this.frameCount, z, x, y });
+    this.tiles.set(k, { tex: null, state: 'loading', used: this.frameCount, z, x, y, layer });
     this.queue.push(k);
     this.#pump();
     return null;
@@ -325,7 +336,10 @@ export class Viewer {
       const info = this.info;
       const signal = this.abort.signal;
       const q8 = this.q8;
-      fetch(`/api/tile/${encodeURIComponent(info.key)}/${t.z}/${t.x}/${t.y}${q8 ? '?q=8' : ''}`, { signal })
+      const qs = new URLSearchParams();
+      if (q8) qs.set('q', '8');
+      if (t.layer) qs.set('layer', t.layer);
+      fetch(`/api/tile/${encodeURIComponent(info.key)}/${t.z}/${t.x}/${t.y}?${qs}`, { signal })
         .then((r) => { if (!r.ok) throw new Error(`tile ${r.status}`); return r.arrayBuffer(); })
         .then((buf) => {
           if (this.info !== info) return;
@@ -410,6 +424,17 @@ export class Viewer {
     gl.uniform1f(L.uVig, u.vig);
     gl.uniform4f(L.uFrame, u.frame[0], u.frame[1], u.frame[2], u.frame[3]);
     gl.uniform1i(L.uQ, this.q8 ? 1 : 0);
+    gl.uniform1i(L.uTexS, 1);
+    const st = u.stages;
+    const stars = st.sr === false ? 0 : u.sr || 0;
+    gl.uniform1f(L.uSharp, u.shp || 0);
+    gl.uniform1f(L.uWarm, u.tmp || 0);
+    gl.uniform1f(L.uSkyK, 0.03 * (u.sky || 0));
+    gl.uniform1i(L.uStSat, st.sa === false ? 0 : 1);
+    gl.uniform1i(L.uStSh, st.sh === false ? 0 : 1);
+    gl.uniform1i(L.uStVg, st.vg === false ? 0 : 1);
+    gl.uniform1i(L.uStSp, st.sp === false ? 0 : 1);
+    gl.uniform1i(L.uStWm, st.wm === false ? 0 : 1);
     if (this.q8 && u.q) {
       gl.uniform1fv(L.uQLo, u.q.lo);
       gl.uniform1fv(L.uQK, u.q.k);
@@ -426,6 +451,18 @@ export class Viewer {
         const t = z === want || z === top ? this.#want(z, tx, ty) : this.tiles.get(`${z}/${tx}/${ty}`);
         if (!t || t.state !== 'ready') continue;
         t.used = this.frameCount;
+        let sr = 0;
+        if (stars > 0) {
+          const ts2 = z === want || z === top ? this.#want(z, tx, ty, 's') : this.tiles.get(`s${z}/${tx}/${ty}`);
+          if (ts2 && ts2.state === 'ready') {
+            ts2.used = this.frameCount;
+            gl.activeTexture(gl.TEXTURE1);
+            gl.bindTexture(gl.TEXTURE_2D_ARRAY, ts2.tex);
+            gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, this.zoom / this.dpr > 3 ? gl.NEAREST : gl.LINEAR);
+            sr = stars;
+          }
+        }
+        gl.uniform1f(L.uStars, sr);
         const Lv = info.levels[z];
         const s = 2 ** z, ts = info.tileSize;
         const pw = Math.min(ts, Lv.w - tx * ts), ph = Math.min(ts, Lv.h - ty * ts);

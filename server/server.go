@@ -15,9 +15,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"io/fs"
 	"log"
 	"math"
+	"mime"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -30,6 +32,7 @@ import (
 	"github.com/umarbektokyo/roman/core/pipeline"
 	"github.com/umarbektokyo/roman/core/source"
 	"github.com/umarbektokyo/roman/core/wcs"
+	"github.com/umarbektokyo/roman/social"
 	"github.com/umarbektokyo/roman/web"
 )
 
@@ -51,6 +54,26 @@ type entry struct {
 	scales  []float64
 	q8      []pipeline.Q8
 	touched time.Time
+
+	starOnce sync.Once
+	starPyr  *pipeline.Pyramid // tiles of the starless layer, built on first request
+}
+
+// stars returns the starless pyramid, computing it the first time.
+func (e *entry) stars() *pipeline.Pyramid {
+	e.starOnce.Do(func() {
+		t0 := time.Now()
+		fr := e.prep.Frame
+		cp := *fr
+		cp.Channels = make([]source.Channel, len(fr.Channels))
+		for i, c := range fr.Channels {
+			c.Pix = e.prep.Starless()[i]
+			cp.Channels[i] = c
+		}
+		e.starPyr = pipeline.BuildPyramid(&pipeline.Prepared{Frame: &cp, Stats: e.prep.Stats})
+		log.Printf("starless layer for %s: r=%d px, %.0f ms", e.info.Key, pipeline.StarRadius(e.prep), ms(time.Since(t0)))
+	})
+	return e.starPyr
 }
 
 type job struct {
@@ -94,6 +117,7 @@ type LevelInfo struct {
 func New(sources ...source.Source) *Server {
 	s := &Server{mux: http.NewServeMux(), reg: source.NewRegistry(sources...),
 		frames: map[string]*entry{}, loading: map[string]*job{}, keep: 1 << 30}
+	mime.AddExtensionType(".webmanifest", "application/manifest+json")
 	static, _ := fs.Sub(web.FS, ".")
 	files := http.FileServerFS(static)
 	s.mux.Handle("GET /", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -111,6 +135,35 @@ func New(sources ...source.Source) *Server {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
+
+// Mux lets other services (sharing) add their routes.
+func (s *Server) Mux() *http.ServeMux { return s.mux }
+
+// RenderRecipe renders params at full resolution against a loaded frame, for
+// sharing. The params are checked the same way as for export.
+func (s *Server) RenderRecipe(key string, raw json.RawMessage) (*social.Rendered, error) {
+	e := s.get(key)
+	if e == nil {
+		return nil, social.ErrNotLoaded
+	}
+	var par pipeline.Params
+	if err := json.Unmarshal(raw, &par); err != nil {
+		return nil, fmt.Errorf("bad params: %v", err)
+	}
+	if len(par.Channels) != len(e.prep.Frame.Channels) {
+		return nil, errors.New("params do not match this frame's channels")
+	}
+	img := pipeline.Render(e.prep, par)
+	norm, _ := json.Marshal(par)
+	fr := e.prep.Frame
+	label := fr.Dataset.Label
+	if fr.Dataset.Synthetic && label == "" {
+		label = "synthetic data · not a real observation"
+	}
+	return &social.Rendered{Img: export.RGB{W: img.W, H: img.H, Pix: img.Pix}, Dataset: fr.Dataset.ID,
+		DatasetTitle: fr.Dataset.Title, Region: fr.Region.ID, RegionName: fr.Region.Name, Credit: fr.Dataset.Credit,
+		Label: label, Params: norm}, nil
+}
 
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -271,7 +324,11 @@ func (s *Server) run(k, ds, rg string, j *job) {
 func (s *Server) memLocked() int64 {
 	var b int64
 	for _, e := range s.frames {
-		b += int64(e.info.W) * int64(e.info.H) * int64(len(e.info.Channels)) * (4 + 3)
+		n := int64(e.info.W) * int64(e.info.H) * int64(len(e.info.Channels))
+		b += n * (4 + 3)
+		if e.starPyr != nil {
+			b += n * (4 + 3)
+		}
 	}
 	return b
 }
@@ -301,16 +358,20 @@ func (s *Server) tile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad tile", 400)
 		return
 	}
-	l := e.pyr.Levels[z]
+	py := e.pyr
+	if r.URL.Query().Get("layer") == "s" {
+		py = e.stars()
+	}
+	l := py.Levels[z]
 	if x < 0 || y < 0 || x*pipeline.TileSize >= l.W || y*pipeline.TileSize >= l.H {
 		http.Error(w, "tile out of range", 404)
 		return
 	}
 	var b []byte
 	if r.URL.Query().Get("q") == "8" {
-		b = e.pyr.Tile8(z, x, y, e.q8)
+		b = py.Tile8(z, x, y, e.q8)
 	} else {
-		b = e.pyr.Tile(z, x, y, e.scales)
+		b = py.Tile(z, x, y, e.scales)
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
@@ -377,8 +438,24 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "frame not loaded", http.StatusGone)
 		return
 	}
+	// Plain export: the body is the recipe. With ?plate=1 the body is
+	// {params, plate (PNG, base64), x, y}: the image is mounted on the plate.
 	var par pipeline.Params
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&par); err != nil {
+	var req struct {
+		Params pipeline.Params `json:"params"`
+		Plate  []byte          `json:"plate"`
+		X, Y   int
+		Style  string `json:"style"`
+	}
+	withPlate := r.URL.Query().Get("plate") == "1"
+	var err error
+	if withPlate {
+		err = json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<20)).Decode(&req)
+		par = req.Params
+	} else {
+		err = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&par)
+	}
+	if err != nil {
 		http.Error(w, "bad params: "+err.Error(), 400)
 		return
 	}
@@ -408,8 +485,24 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 		b, _ := json.Marshal(fr.WCS.FITSCards())
 		meta["WCS"] = string(b)
 	}
+	out := export.RGB{W: img.W, H: img.H, Pix: img.Pix}
+	if mx, _ := strconv.Atoi(r.URL.Query().Get("max")); mx > 0 && !withPlate {
+		out = export.Fit(out, mx) // previews
+	}
+	if withPlate {
+		pl, err := png.Decode(bytes.NewReader(req.Plate))
+		if err != nil {
+			http.Error(w, "bad plate: "+err.Error(), 400)
+			return
+		}
+		if out, err = export.Mount(pl, out, req.X, req.Y); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		meta["Plate"] = fmt.Sprintf("%s: image at x=%d y=%d, %d x %d px, pixels unaltered; the rest is an information plate", req.Style, req.X, req.Y, img.W, img.H)
+	}
 	var buf bytes.Buffer
-	if err := export.PNG(&buf, export.RGB{W: img.W, H: img.H, Pix: img.Pix}, bits, meta); err != nil {
+	if err := export.PNG(&buf, out, bits, meta); err != nil {
 		httpErr(w, err)
 		return
 	}
