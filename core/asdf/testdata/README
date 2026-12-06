@@ -1,0 +1,2 @@
+python_*.asdf: written by the Python asdf library (reference implementation) with no compression, zlib and bzp2.
+Regenerate with the snippet in the commit that added them.
