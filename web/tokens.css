@@ -19,14 +19,13 @@
   /* status (labels only, never decorative) */
   --warn:       #e9c46a;
 
-  /* type: light sans for words, italic serif for symbols, mono for numbers */
-  --font-ui:    "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-math:  "STIX Two Text", "Iowan Old Style", "Palatino", "Cambria", "Times New Roman", serif;
-  --font-num:   ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
-  --fs-xs: 10px; --fs-s: 11px; --fs-m: 12px; --fs-l: 15px; --fs-xl: 22px; --fs-hero: 40px;
-  --w-light: 300;
-  --tracking: 0.04em;
-  --tracking-wide: 0.28em;
+  /* type: one family, two weights, tabular figures. Symbols are the same face in italic. */
+  --font-ui:    "Inter", "InterVariable", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --fs-xs: 10.5px; --fs-s: 11px; --fs-m: 12px; --fs-l: 14px; --fs-xl: 20px;
+  --w-regular: 400;
+  --w-medium: 500;
+  --tracking: 0;
+  --tracking-wide: 0.08em;  /* only for the small uppercase section labels */
 
   /* space (4px grid) */
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px; --s7: 48px;
@@ -40,5 +39,5 @@
   :root { --t-fast: 0ms; --t-med: 0ms; --t-slow: 0ms; }
 }
 @media (pointer: coarse) {
-  :root { --fs-m: 14px; --fs-s: 12px; --fs-xs: 11px; }
+  :root { --fs-m: 14px; --fs-s: 12.5px; --fs-xs: 11.5px; }
 }

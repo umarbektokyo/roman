@@ -941,10 +941,10 @@ cv.addEventListener('dblclick', (e) => {
   viewer.zoomAt(e.shiftKey ? 0.5 : 2, (e.clientX - r.left) * dpr, (e.clientY - r.top) * dpr);
 });
 
-/** "05:35:16.80" → 05ʰ35ᵐ16.8ˢ @param {string} s */
-const raFmt = (s) => { const [h, m, x] = s.split(':'); return `${h}ʰ${m}ᵐ${(+x).toFixed(1)}ˢ`; };
-/** "-05:23:24.0" → −05°23′24″ @param {string} s */
-const decFmt = (s) => { const [d, m, x] = s.split(':'); return `${d.replace('-', '−')}°${m}′${(+x).toFixed(0).padStart(2, '0')}″`; };
+/** "05:35:16.80" → 05h 35m 16.8s @param {string} s */
+const raFmt = (s) => { const [h, m, x] = s.split(':'); return `${h}h ${m}m ${(+x).toFixed(1).padStart(4, '0')}s`; };
+/** "-05:23:24.0" → −05° 23′ 24″ @param {string} s */
+const decFmt = (s) => { const [d, m, x] = s.split(':'); return `${d.replace('-', '−')}° ${m}′ ${(+x).toFixed(0).padStart(2, '0')}″`; };
 let readSeq = 0, readTimer = 0;
 /** @param {number} sx @param {number} sy */
 function readout(sx, sy) {
