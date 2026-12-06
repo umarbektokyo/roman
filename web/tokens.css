@@ -1,0 +1,43 @@
+/* Design tokens. Use only these; one accent. */
+:root {
+  /* surfaces, darkest to lightest */
+  --bg:        #08090b;  /* image backdrop */
+  --surface:   #0f1114;  /* panels */
+  --raised:    #16191d;  /* fields, chips */
+  --rule:      #24282e;  /* thin 1px rules */
+  --rule-hi:   #353a42;
+
+  /* text */
+  --text:      #e4e6ea;
+  --text-dim:  #8a9099;
+  --text-faint:#565c66;
+
+  /* the one accent */
+  --accent:    #ff5b24;
+  --accent-ink:#0b0b0b;
+
+  /* status (used sparingly, never decorative) */
+  --warn:      #e8b931;
+
+  /* type */
+  --font-ui:   "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-num:  ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+  --fs-xs: 10px; --fs-s: 11px; --fs-m: 12px; --fs-l: 14px; --fs-xl: 20px; --fs-hero: 32px;
+  --tracking-caps: 0.08em;
+
+  /* space (4px grid) */
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px;
+  --panel-w: 296px;
+  --bar-h: 36px;
+  --radius: 2px;
+
+  /* motion: crisp, never bouncy */
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --t-fast: 90ms; --t-med: 160ms; --t-slow: 420ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --t-fast: 0ms; --t-med: 0ms; --t-slow: 0ms; }
+}
+@media (pointer: coarse) {
+  :root { --fs-m: 14px; --fs-s: 12px; }
+}

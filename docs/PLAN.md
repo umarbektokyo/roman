@@ -1,0 +1,76 @@
+# Plan — Roman astro photo app
+
+Written 2026-12-06, the day before NASA shows Roman's first images (7 Dec 2026, AGU).
+
+## What the web check found (2026-12-06)
+
+| Fact | Source |
+|---|---|
+| Roman launched 30 Aug 2026 and is in commissioning. | MAST Roman page |
+| MAST has **no public flight data yet**. The only Roman data there is 2022 ground "triplet test" data: raw FITS for one detector, in 1–58 GB tarballs. | MAST Roman page, triplet page |
+| L2 products should reach MAST within ~48 h of the data needed to process them. L3/L4 come in versioned data releases. No date is set. | WFI processing doc, STScI newsletter 2026 |
+| L2 cal file: `tree['roman']['data']`, shape (4088, 4088). Meta has `exposure.start_time` and `observation.*`. | Data handbook "ASDF format information" (updated 18 Nov 2026) |
+| ASDF allows zlib, bzip2 and lz4 block compression. The handbook does **not** say which one Roman uses. | same |
+| WCS is a `gwcs` object, a serialized Python transform graph. | same |
+| Go ASDF libraries: `src-d/go-asdf` (no release in 5+ years), `astrogo/asdf` (WIP). | pkg.go.dev, GitHub |
+
+So tomorrow brings press PNG/TIFF/JPEG files and nothing else for certain. Details go in `docs/DATA_NOTES.md`.
+
+## Where I disagree with the brief
+
+1. **No Go→WASM for now. The pipeline runs in Go on the server, and the stretch/color runs in a GPU shader.**
+   The brief wants Go in a WASM worker *and* a GPU shader for live sliders. That puts the per-pixel math in two places (Go and GLSL), and the WASM half would do nothing the server can't. We need the server anyway, for the MAST proxy, CORS, caching and tiling. Go WASM is 2–3 MB gzipped before any of our code, adds a worker and a second build target, and copies the data a second time into the browser.
+   Instead: non-local work (background subtraction, stats, pyramid, export) runs in Go on the server, and per-pixel live work runs in one fragment shader. `core/pipeline` is the reference implementation of that same per-pixel math. It drives the full-resolution export and the golden tests, and the shader is a port of it.
+   For a desktop wrapper, **Wails runs Go natively**, so this split serves that better than WASM would. `core/` stays free of OS and network dependencies, so `GOOS=js` later is still a one-line build if we ever want an offline static site.
+2. **No Vite, no npm, no TypeScript compile step.** The frontend is plain ES modules with JSDoc types and `// @ts-check`, embedded with `embed`, served as-is. You get one `go build`, no `node_modules`, and nothing to break. If you want type checking, `npx tsc --noEmit` can check the JSDoc later without being part of the build.
+3. **ASDF in Go is fine for the file container. It is not fine for `gwcs`.** The container is easy: YAML tree, binary blocks, zlib and bzip2 from the stdlib. A `gwcs` transform graph is a serialized astropy model tree (polynomial distortion, affine maps, projection), and reimplementing it in Go is not reasonable. Plan: Go reads arrays and meta. For coordinates we use an approximate TAN WCS from `meta.wcsinfo`-style reference values if real files carry them. If we need exact WCS, `tools/convert.py` (asdf + gwcs) can fit a TAN-SIP header and write it next to the file. We'll decide once we see a real file. lz4 isn't in the stdlib. If Roman uses it, that's a small dependency or the Python converter.
+4. **Scope.** M0–M5 plus the press-image adapter in one evening is tight but doable *because* of points 1 and 2. The cinematic intro (M8) and geek mode polish come after.
+5. **Your global defaults vs this app.** The data is public and read-only, so there's no login page, no Preferences-for-secrets view and no ntfy. They'd add surface for nothing. The design follows the brief (minimal sci-fi), not the Blender look, as the brief explicitly overrides it. Docker, `-healthcheck` and a deploy to norway come once it's worth hosting.
+
+## Architecture
+
+```
+cmd/roman      the single binary: server + embedded web UI (+ -healthcheck)
+tools/synth    CLI: writes a synthetic Roman-like dataset as ASDF files
+core/          pure Go, no net/os in hot paths, unit-tested
+  asdf         minimal ASDF reader + writer (YAML tree + blocks, zlib/bzip2)
+  source       Source interface; adapters: synthetic, asdf, image, (fits, mast later)
+  synth        deterministic generator: stars, PSF, Sersic galaxies, nebula, noise, hot pixels, mosaic gaps
+  pipeline     background, stats, pyramid; per-pixel reference render (= shader math)
+  color        filter wavelengths, filter→RGB by wavelength order, mood presets
+  wcs          TAN projection: pixel↔RA/Dec, formatting
+  export       16-bit PNG with credit/metadata text chunks
+server/        HTTP API, fetch jobs with progress (SSE), tile cache on disk
+web/           index.html, tokens.css, app.js, gl.js (WebGL2 tile renderer + shader)
+```
+
+Data flow: `Source.Fetch` → `Frame` (N float32 channels + WCS) → `pipeline.Prepare` (subtract background, compute stats and histograms, build a float16 pyramid of 512² tiles with all channels per tile) → disk cache → browser loads only the visible tiles into `TEXTURE_2D_ARRAY` R16F → shader does black/white, color mix, stretch, halo compression, denoise, saturation → screen. Export sends the same params to the server, which renders at full resolution in Go.
+
+Shader stages, in order (mirrored in `core/pipeline.Render`):
+1. Normalize per channel: `(v - black_c) / (white_c - black_c)`.
+2. Noise cleanup: blend toward a 3×3 blur, more where the signal is faint.
+3. Compose: `rgb = Σ_c weight_c · v_c` (filter→color by wavelength).
+4. Stretch: asinh (default), log, sqrt or linear. Either color-preserving (Lupton et al. 2004: stretch intensity, keep ratios) or per channel.
+5. Star softening: compress highlights, then scale down instead of clipping so bright stars keep their color.
+6. Saturation, then output.
+
+## Milestones and status
+
+- M0 skeleton, tokens, Makefile
+- M1 synth + Source + ASDF round trip
+- M2 pipeline + golden tests
+- M3 WebGL2 tile viewer, pan/zoom, live sliders
+- M4 color composition, auto defaults, guided controls
+- M5 dataset/region picker, progress, cache
+- M6 geek mode (histogram, pixel readout, stages)
+- M7 export + recipe URL
+- M8 intro + polish
+- M9 image adapter (tonight), ASDF/MAST adapter (when real files exist)
+
+## Open questions and risks
+
+- Which compression and which tags real Roman files use. → Inspect the first real file and record it in DATA_NOTES.
+- Where the filter name lives (we expect `meta.instrument.optical_element`, **unverified**).
+- Press images are already stretched 8/16-bit RGB. Re-stretching them looks bad, so the image adapter marks frames `Prestretched`, and defaults become identity.
+- Mobile GPU: R16F textures are filterable in WebGL2 core, so no extension is needed. Many tiles × 8 channels can exhaust memory, so the tile cache is LRU and capped.
+- The real WFI is 18 × 4088². A full mosaic at 4 filters is ~2.4 GB of float32, so the server must prepare tiles in a streaming way per detector. Synthetic uses a 3×2 layout of 1024² detectors so it runs everywhere.
