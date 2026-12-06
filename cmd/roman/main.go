@@ -34,6 +34,7 @@ func main() {
 		&source.Images{Root: filepath.Join(*dataDir, "images")},
 		&source.ASDFDir{Root: filepath.Join(*dataDir, "asdf"), Kind: "asdf"},
 		source.NewSynthetic(filepath.Join(*dataDir, "synth")),
+		&source.OpenUniverse{Root: filepath.Join(*dataDir, "openuniverse"), Client: &http.Client{Timeout: 10 * time.Minute}},
 	)
 	log.Printf("roman listening on %s (data: %s)", *addr, *dataDir)
 	log.Fatal(http.ListenAndServe(*addr, srv))

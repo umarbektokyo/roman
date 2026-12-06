@@ -20,9 +20,10 @@ type Dataset struct {
 	Date        string `json:"date"` // YYYY-MM-DD (UTC) of the observation
 	Description string `json:"description"`
 	Credit      string `json:"credit"`
-	Kind        string `json:"kind"` // "synthetic", "asdf", "image"
-	Synthetic   bool   `json:"synthetic"`
-	Ready       bool   `json:"ready"` // already local; Fetch won't download/generate
+	Kind        string `json:"kind"`            // "synthetic", "simulation", "asdf", "image"
+	Synthetic   bool   `json:"synthetic"`       // not a real observation (ours or someone's simulation)
+	Label       string `json:"label,omitempty"` // honest one-line badge when Synthetic; empty = "synthetic data · not a real observation"
+	Ready       bool   `json:"ready"`           // already local; Fetch won't download/generate
 }
 
 // Region is a part of a dataset that can be loaded on its own (a detector,

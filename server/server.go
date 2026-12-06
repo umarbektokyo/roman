@@ -41,7 +41,7 @@ type Server struct {
 	mu      sync.Mutex
 	frames  map[string]*entry
 	loading map[string]*job
-	keep    int // prepared frames kept in memory
+	keep    int64 // memory budget for prepared frames, bytes (the newest is always kept)
 }
 
 type entry struct {
@@ -93,7 +93,7 @@ type LevelInfo struct {
 // New builds a server over the given sources.
 func New(sources ...source.Source) *Server {
 	s := &Server{mux: http.NewServeMux(), reg: source.NewRegistry(sources...),
-		frames: map[string]*entry{}, loading: map[string]*job{}, keep: 3}
+		frames: map[string]*entry{}, loading: map[string]*job{}, keep: 1 << 30}
 	static, _ := fs.Sub(web.FS, ".")
 	files := http.FileServerFS(static)
 	s.mux.Handle("GET /", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -251,7 +251,7 @@ func (s *Server) run(k, ds, rg string, j *job) {
 	}
 	s.mu.Lock()
 	s.frames[k] = &entry{info: info, prep: p, pyr: py, scales: scales, q8: q8, touched: time.Now()}
-	for len(s.frames) > s.keep { // evict least recently used
+	for len(s.frames) > 1 && s.memLocked() > s.keep { // evict least recently used
 		var oldK string
 		var old time.Time
 		for kk, e := range s.frames {
@@ -264,6 +264,16 @@ func (s *Server) run(k, ds, rg string, j *job) {
 	s.mu.Unlock()
 	log.Printf("loaded %s: %dx%d×%d fetch %.0fms prepare %.0fms pyramid %.0fms", k, fr.W, fr.H, len(fr.Channels),
 		info.Timing["fetch"], info.Timing["prepare"], info.Timing["pyramid"])
+}
+
+// memLocked estimates bytes held: float32 prepared channels plus the float16
+// pyramid (×4/3 for the levels). Callers hold s.mu.
+func (s *Server) memLocked() int64 {
+	var b int64
+	for _, e := range s.frames {
+		b += int64(e.info.W) * int64(e.info.H) * int64(len(e.info.Channels)) * (4 + 3)
+	}
+	return b
 }
 
 func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }

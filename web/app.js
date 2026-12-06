@@ -740,6 +740,7 @@ function ready(fi, recipe) {
   $('#loader').hidden = true;
   $('#title').textContent = `${fi.dataset.title} · ${fi.region.name.toLowerCase()}`;
   $('#synth').hidden = !fi.dataset.synthetic;
+  $('#synth').textContent = fi.dataset.label || 'synthetic data · not a real observation';
   $('#app').classList.toggle('synthetic', !!fi.dataset.synthetic);
   $('#credit').textContent = (fi.dataset.synthetic ? '' : 'credit: ') + fi.dataset.credit;
   setInset();
@@ -791,7 +792,7 @@ async function openPicker() {
   for (const d of datasets) {
     const li = document.createElement('li');
     const b = document.createElement('button');
-    const kind = d.synthetic ? 'synthetic' : d.kind === 'image' ? 'press image' : 'asdf';
+    const kind = d.kind === 'simulation' ? 'simulated' : d.synthetic ? 'synthetic' : d.kind === 'image' ? 'press image' : 'asdf';
     b.innerHTML = `<span class="date">${d.date || '—'}</span><span class="kind ${d.synthetic ? 'synthetic' : ''}">${kind}</span><span class="t">${d.title}</span>`;
     b.onclick = () => selectDataset(d);
     b.dataset.id = d.id;
@@ -821,12 +822,15 @@ async function selectDataset(d, region) {
   const draw = () => {
     const W = 300, H = 300 * Math.max(0.2, Math.min(1.2, regions[0] ? regions[0].height / regions[0].width : 1));
     const parts = regions.filter((/** @type {any} */ r) => r.id !== 'mosaic');
+    const many = parts.length > 24; // a grid of blocks: no labels, list only the chosen one
     const rects = parts.map((/** @type {any} */ r) =>
-      `<rect data-id="${r.id}" class="${r.id === selRegion || selRegion === 'mosaic' ? 'sel' : ''}" x="${r.box[0] * W}" y="${r.box[1] * H}" width="${r.box[2] * W}" height="${r.box[3] * H}"/>
-       <text x="${(r.box[0] + r.box[2] / 2) * W}" y="${(r.box[1] + r.box[3] / 2) * H + 3}" text-anchor="middle">${r.id.replace('WFI', '')}</text>`).join('');
+      `<rect data-id="${r.id}" class="${r.id === selRegion || selRegion === 'mosaic' ? 'sel' : ''}" x="${r.box[0] * W}" y="${r.box[1] * H}" width="${r.box[2] * W}" height="${r.box[3] * H}"><title>${r.name}</title></rect>
+       ${many ? '' : `<text x="${(r.box[0] + r.box[2] / 2) * W}" y="${(r.box[1] + r.box[3] / 2) * H + 3}" text-anchor="middle">${r.id.replace('WFI', '')}</text>`}`).join('');
+    const listed = many ? regions.filter((/** @type {any} */ r) => r.id === selRegion) : regions;
     box.innerHTML = `<h3>${d.title}</h3><p>${d.description || ''}</p>
       ${parts.length > 1 ? `<svg class="foot-map" viewBox="-2 -2 ${W + 4} ${H + 4}" aria-label="Detector footprint">${rects}</svg>` : ''}
-      <ol class="regions">${regions.map((/** @type {any} */ r) => `<li data-id="${r.id}" class="${r.id === selRegion ? 'sel' : ''}" tabindex="0">
+      ${many ? '<p class="dim">north up, east left · click a block</p>' : ''}
+      <ol class="regions">${listed.map((/** @type {any} */ r) => `<li data-id="${r.id}" class="${r.id === selRegion ? 'sel' : ''}" tabindex="0">
         <span>${r.name.toLowerCase()} <span class="num">${r.filters.join(' ')}</span></span>
         <span class="num">${r.width}×${r.height} · ${bytes(r.bytes)}</span></li>`).join('')}</ol>
       <button class="text accent go" id="btnDevelop">${d.ready ? 'develop →' : 'download & develop →'}</button>

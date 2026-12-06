@@ -76,3 +76,43 @@ func TestFormat(t *testing.T) {
 		}
 	}
 }
+
+// OpenUniverse 2024 coadd block prod_H_12_12 header (CRPIX is 1-based there).
+func ouBlock() TAN {
+	s := 1.0850694444444e-05
+	return TAN{CRVal: [2]float64{9.55, -44.1}, CRPix: [2]float64{15423.5, 15423.5}, CD: [2][2]float64{{-s, 0}, {0, s}}, Proj: "STG"}
+}
+
+func TestSTG(t *testing.T) {
+	w := ouBlock()
+	// round trip, including far from the reference point
+	for _, p := range [][2]float64{{0, 0}, {1343.5, 1343.5}, {2687, 0}, {15423.5, 15423.5}, {-50000, 90000}} {
+		ra, dec := w.PixToWorld(p[0], p[1])
+		x, y, ok := w.WorldToPix(ra, dec)
+		if !ok || math.Abs(x-p[0]) > 1e-6 || math.Abs(y-p[1]) > 1e-6 {
+			t.Errorf("%v -> (%f,%f) -> (%f,%f) ok=%v", p, ra, dec, x, y, ok)
+		}
+	}
+	// block centre vs the centre IRSA published for row 12, column 12
+	ra, dec := w.PixToWorld(1343.5, 1343.5)
+	if math.Abs(ra-9.76330352298415) > 2e-4 || math.Abs(dec - -44.252584927082495) > 2e-5 {
+		t.Errorf("block centre %.8f %.8f", ra, dec)
+	}
+	// STG and TAN agree near the reference point and differ far away, by the
+	// right sign: STG radii are smaller than TAN at the same angle.
+	tan := w
+	tan.Proj = ""
+	r1, d1 := w.PixToWorld(15423.5+100, 15423.5)
+	r2, d2 := tan.PixToWorld(15423.5+100, 15423.5)
+	if math.Abs(r1-r2) > 1e-9 || math.Abs(d1-d2) > 1e-9 {
+		t.Errorf("near ref STG %f %f vs TAN %f %f", r1, d1, r2, d2)
+	}
+	_, ds := w.PixToWorld(15423.5, 15423.5+2e6)
+	_, dt := tan.PixToWorld(15423.5, 15423.5+2e6)
+	if !(ds-(-44.1) > dt-(-44.1)) {
+		t.Errorf("far: STG dec %f should be further than TAN %f", ds, dt)
+	}
+	if w.FITSCards()["CTYPE1"] != "RA---STG" {
+		t.Error("cards")
+	}
+}

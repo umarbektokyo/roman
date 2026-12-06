@@ -34,7 +34,8 @@ cmd/roman      the single binary: server + embedded web UI (+ -healthcheck)
 tools/synth    CLI: writes a synthetic Roman-like dataset as ASDF files
 core/          pure Go, no net/os in hot paths, unit-tested
   asdf         minimal ASDF reader + writer (YAML tree + blocks, zlib/bzip2)
-  source       Source interface; adapters: synthetic, asdf, image, (fits, mast later)
+  source       Source interface; adapters: synthetic, asdf, image, openuniverse (FITS over HTTP ranges), (mast later)
+  fits         minimal FITS reader: header, WCS (TAN/STG), one plane
   synth        deterministic generator: stars, PSF, Sersic galaxies, nebula, noise, hot pixels, mosaic gaps
   pipeline     background, stats, pyramid; per-pixel reference render (= shader math)
   color        filter wavelengths, filter→RGB by wavelength order, mood presets
@@ -74,7 +75,7 @@ Gaps are not NaN in tiles but a sentinel (−65504), because fast-math shader co
 | M6 geek mode | mostly done: histograms with draggable black/white, stretch curve, stage toggles, pixel readout with RA/Dec. |
 | M7 export + recipe | done: 8/16-bit PNG with credit, disclaimer, recipe and WCS text chunks; recipe in URL fragment. No TIFF. |
 | M8 intro + polish | done: a first-open intro (~15 s, skippable, never with reduced motion) develops the real frame: raw linear → asinh with live β → filters arrive one by one in color → hand-off. Replay from the keys sheet. UI redesigned: full-bleed image, floating hairline panel, math notation, light pad, spectrum ribbon, frame/crop, surprise palette, hold-to-compare, shadows, vignette. |
-| M9 real data | image adapter done (tested only on our own PNG). ASDF adapter untested on real Roman files. No MAST adapter. |
+| M9 real data | image adapter done (tested only on our own PNG). ASDF adapter untested on real Roman files. FITS reader + OpenUniverse 2024 adapter done and run on the real bucket (simulated data, labeled). MAST adapter after the first public files exist (7 Dec 2026). |
 
 ## Open questions and risks
 
