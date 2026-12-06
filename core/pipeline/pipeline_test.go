@@ -136,8 +136,8 @@ func TestPyramid(t *testing.T) {
 		t.Fatalf("scaled px %v", v)
 	}
 	last := 2 * (TileSize*TileSize - 1)
-	if v := HalfToFloat(uint16(tile[last]) | uint16(tile[last+1])<<8); v == v {
-		t.Fatal("outside image must be NaN")
+	if v := HalfToFloat(uint16(tile[last]) | uint16(tile[last+1])<<8); v != GapValue {
+		t.Fatalf("outside image must be GapValue, got %v", v)
 	}
 }
 

@@ -47,25 +47,30 @@ web/           index.html, tokens.css, app.js, gl.js (WebGL2 tile renderer + sha
 Data flow: `Source.Fetch` → `Frame` (N float32 channels + WCS) → `pipeline.Prepare` (subtract background, compute stats and histograms, build a float16 pyramid of 512² tiles with all channels per tile) → disk cache → browser loads only the visible tiles into `TEXTURE_2D_ARRAY` R16F → shader does black/white, color mix, stretch, halo compression, denoise, saturation → screen. Export sends the same params to the server, which renders at full resolution in Go.
 
 Shader stages, in order (mirrored in `core/pipeline.Render`):
-1. Normalize per channel: `(v - black_c) / (white_c - black_c)`.
-2. Noise cleanup: blend toward a 3×3 blur, more where the signal is faint.
-3. Compose: `rgb = Σ_c weight_c · v_c` (filter→color by wavelength).
-4. Stretch: asinh (default), log, sqrt or linear. Either color-preserving (Lupton et al. 2004: stretch intensity, keep ratios) or per channel.
-5. Star softening: compress highlights, then scale down instead of clipping so bright stars keep their color.
-6. Saturation, then output.
+1. Noise cleanup: blend toward a 3×3 mean, more where the signal is faint.
+2. Sky plane added back, only if that stage is toggled off.
+3. Normalize per channel: `(v - black_c) / (white_c - black_c) · 2^exposure`.
+4. Compose: `rgb = Σ_c weight_c · v_c` (filter→color by wavelength).
+5. Stretch: asinh (default), log, sqrt or linear. Either color-preserving (Lupton et al. 2004: stretch intensity, keep ratios) or per channel.
+6. Saturation around Rec. 709 luminance.
+7. Highlight roll-off (soft knee on the max component), then scale down instead of clipping so bright stars keep their color.
 
-## Milestones and status
+Gaps are not NaN in tiles but a sentinel (−65504), because fast-math shader compilers may drop `isnan()`.
 
-- M0 skeleton, tokens, Makefile
-- M1 synth + Source + ASDF round trip
-- M2 pipeline + golden tests
-- M3 WebGL2 tile viewer, pan/zoom, live sliders
-- M4 color composition, auto defaults, guided controls
-- M5 dataset/region picker, progress, cache
-- M6 geek mode (histogram, pixel readout, stages)
-- M7 export + recipe URL
-- M8 intro + polish
-- M9 image adapter (tonight), ASDF/MAST adapter (when real files exist)
+## Milestones and status (2026-12-06 evening)
+
+| | Status |
+|---|---|
+| M0 skeleton | done |
+| M1 synth + Source + ASDF | done. ASDF reader checked against the Python `asdf` 6.0 library in both directions. |
+| M2 pipeline + goldens | done |
+| M3 WebGL2 viewer | done. Pan/zoom/pinch/keys. GPU 1.2 ms/frame at 1456×1412 device px (Chromium, Apple GPU). GPU↔Go parity: mean 0.007/255. |
+| M4 color + auto + guided | done |
+| M5 picker + progress + cache | done. SSE progress, detector footprint map, in-memory cache of the last 3 regions. No disk tile cache yet. |
+| M6 geek mode | mostly done: histograms with draggable black/white, stretch curve, stage toggles, pixel readout with RA/Dec. |
+| M7 export + recipe | done: 8/16-bit PNG with credit, disclaimer, recipe and WCS text chunks; recipe in URL fragment. No TIFF. |
+| M8 intro + polish | partial: a 1.6 s "develop" tween on each load (skipped for reduced motion). The cinematic first-open intro is not built. |
+| M9 real data | image adapter done (tested only on our own PNG). ASDF adapter untested on real Roman files. No MAST adapter. |
 
 ## Open questions and risks
 
@@ -74,3 +79,7 @@ Shader stages, in order (mirrored in `core/pipeline.Render`):
 - Press images are already stretched 8/16-bit RGB. Re-stretching them looks bad, so the image adapter marks frames `Prestretched`, and defaults become identity.
 - Mobile GPU: R16F textures are filterable in WebGL2 core, so no extension is needed. Many tiles × 8 channels can exhaust memory, so the tile cache is LRU and capped.
 - The real WFI is 18 × 4088². A full mosaic at 4 filters is ~2.4 GB of float32, so the server must prepare tiles in a streaming way per detector. Synthetic uses a 3×2 layout of 1024² detectors so it runs everywhere.
+
+- Tiles are float16 at ~1.8 MB each (gzip barely helps on noise). Fit-to-screen needs about 3 tiles, so ~5 MB before first sharp paint. Fine locally; on mobile data an 8-bit asinh-pre-stretched preview level would cut this ~4×.
+- Phones: layout checked at 375 px in Chromium (no horizontal overflow). **Not checked in WebKit/iOS Safari** (needs a full Xcode install for the simulator). Pinch is implemented with pointer events but untested on a real touch screen.
+- L2 files from different filters are different exposures with different pointings. Real multi-filter color from L2 needs resampling onto a common grid. Our mosaic placement only shifts (no rotation or distortion). L3 coadds are the realistic path to color.

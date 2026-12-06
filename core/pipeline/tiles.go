@@ -64,8 +64,12 @@ func BuildPyramid(p *Prepared) *Pyramid {
 	return py
 }
 
+// GapValue marks "no data" in tiles. Not NaN: GPU drivers built with fast
+// math (ANGLE on Metal) may compile isnan() away. Shaders treat < -1e4 as gap.
+const GapValue = -65504
+
 // Tile encodes tile (tx, ty) of level z as little-endian float16, channel-major:
-// C × TileSize × TileSize. Values are divided by scales[c]; outside the image is NaN.
+// C × TileSize × TileSize. Values are divided by scales[c]; no data is GapValue.
 func (py *Pyramid) Tile(z, tx, ty int, scales []float64) []byte {
 	l := py.Levels[z]
 	n := TileSize * TileSize
@@ -77,9 +81,11 @@ func (py *Pyramid) Tile(z, tx, ty int, scales []float64) []byte {
 			sy := ty*TileSize + y
 			for x := range TileSize {
 				sx := tx*TileSize + x
-				v := float32(math.NaN())
+				v := float32(GapValue)
 				if sx < l.W && sy < l.H {
-					v = src[sy*l.W+sx] * inv
+					if p := src[sy*l.W+sx]; p == p {
+						v = max(p*inv, -6e4) // keep real values clear of the gap marker
+					}
 				}
 				binary.LittleEndian.PutUint16(out[base+2*(y*TileSize+x):], Float16(v))
 			}

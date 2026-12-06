@@ -5,5 +5,5 @@ import "embed"
 
 // FS is the frontend: plain ES modules, no build step.
 //
-//go:embed *.html *.css *.js
+//go:embed *.html *.css *.js *.svg
 var FS embed.FS

@@ -1,26 +1,401 @@
 // Package server is the HTTP API and static file host.
+//
+//	GET  /api/datasets                  []Dataset
+//	GET  /api/datasets/{id}/regions     []Region
+//	GET  /api/load?dataset=&region=     SSE: "progress" {frac,stage}… then "ready" FrameInfo or "fail" {error}
+//	GET  /api/tile/{key}/{z}/{x}/{y}    float16 tile, channel-major (see pipeline.Tile)
+//	GET  /api/pixel/{key}?x=&y=         raw and calibrated values + RA/Dec
+//	POST /api/export/{key}?bits=16      body: pipeline.Params → PNG with credit metadata
 package server
 
 import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io/fs"
+	"log"
+	"math"
 	"net/http"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
 
+	"github.com/umarbektokyo/roman/core/color"
+	"github.com/umarbektokyo/roman/core/export"
+	"github.com/umarbektokyo/roman/core/pipeline"
+	"github.com/umarbektokyo/roman/core/source"
+	"github.com/umarbektokyo/roman/core/wcs"
 	"github.com/umarbektokyo/roman/web"
 )
 
 // Server serves the API and the embedded frontend.
 type Server struct {
-	mux     *http.ServeMux
-	dataDir string
+	mux *http.ServeMux
+	reg *source.Registry
+
+	mu      sync.Mutex
+	frames  map[string]*entry
+	loading map[string]*job
+	keep    int // prepared frames kept in memory
 }
 
-// New builds a server that caches data under dataDir.
-func New(dataDir string) (*Server, error) {
-	s := &Server{mux: http.NewServeMux(), dataDir: dataDir}
+type entry struct {
+	info    FrameInfo
+	prep    *pipeline.Prepared
+	pyr     *pipeline.Pyramid
+	scales  []float64
+	touched time.Time
+}
+
+type job struct {
+	done   chan struct{}
+	mu     sync.Mutex
+	frac   float64
+	stage  string
+	err    error
+	waking chan struct{} // closed and replaced on every progress update
+}
+
+// FrameInfo is what the browser needs to render a loaded region.
+type FrameInfo struct {
+	Key          string             `json:"key"`
+	Dataset      source.Dataset     `json:"dataset"`
+	Region       source.Region      `json:"region"`
+	W            int                `json:"w"`
+	H            int                `json:"h"`
+	Channels     []source.Channel   `json:"channels"`
+	Stats        []pipeline.Stats   `json:"stats"`
+	Auto         pipeline.Params    `json:"auto"`
+	Levels       []LevelInfo        `json:"levels"`
+	TileSize     int                `json:"tileSize"`
+	Scales       []float64          `json:"scales"`
+	WCS          *wcs.TAN           `json:"wcs,omitempty"`
+	Prestretched bool               `json:"prestretched"`
+	Notes        []string           `json:"notes"`
+	Moods        []color.Mood       `json:"moods"`
+	Timing       map[string]float64 `json:"timing"`
+}
+
+// LevelInfo describes one pyramid level.
+type LevelInfo struct {
+	Z int `json:"z"`
+	W int `json:"w"`
+	H int `json:"h"`
+}
+
+// New builds a server over the given sources.
+func New(sources ...source.Source) *Server {
+	s := &Server{mux: http.NewServeMux(), reg: source.NewRegistry(sources...),
+		frames: map[string]*entry{}, loading: map[string]*job{}, keep: 3}
 	static, _ := fs.Sub(web.FS, ".")
-	s.mux.Handle("/", http.FileServerFS(static))
+	files := http.FileServerFS(static)
+	s.mux.Handle("GET /", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		files.ServeHTTP(w, r)
+	}))
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
-	return s, nil
+	s.mux.HandleFunc("GET /api/datasets", s.datasets)
+	s.mux.HandleFunc("GET /api/datasets/{id}/regions", s.regions)
+	s.mux.HandleFunc("GET /api/load", s.load)
+	s.mux.HandleFunc("GET /api/tile/{key}/{z}/{x}/{y}", s.tile)
+	s.mux.HandleFunc("GET /api/pixel/{key}", s.pixel)
+	s.mux.HandleFunc("POST /api/export/{key}", s.export)
+	return s
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(v)
+}
+
+func httpErr(w http.ResponseWriter, err error) {
+	code := http.StatusInternalServerError
+	if errors.Is(err, source.ErrNotFound) {
+		code = http.StatusNotFound
+	}
+	http.Error(w, err.Error(), code)
+}
+
+func (s *Server) datasets(w http.ResponseWriter, r *http.Request) {
+	ds, err := s.reg.ListDatasets(r.Context())
+	if err != nil {
+		log.Printf("datasets: %v", err) // partial list still useful
+	}
+	writeJSON(w, ds)
+}
+
+func (s *Server) regions(w http.ResponseWriter, r *http.Request) {
+	rs, err := s.reg.ListRegions(r.Context(), r.PathValue("id"))
+	if err != nil {
+		httpErr(w, err)
+		return
+	}
+	writeJSON(w, rs)
+}
+
+func key(dataset, region string) string { return dataset + "~" + region }
+
+// load streams progress as server-sent events while the region is fetched
+// and prepared. Several tabs asking for the same region share one job.
+func (s *Server) load(w http.ResponseWriter, r *http.Request) {
+	ds, rg := r.URL.Query().Get("dataset"), r.URL.Query().Get("region")
+	if ds == "" || rg == "" {
+		http.Error(w, "dataset and region required", 400)
+		return
+	}
+	k := key(ds, rg)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	fl, _ := w.(http.Flusher)
+	send := func(ev string, v any) {
+		b, _ := json.Marshal(v)
+		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev, b)
+		if fl != nil {
+			fl.Flush()
+		}
+	}
+
+	s.mu.Lock()
+	if e, ok := s.frames[k]; ok {
+		e.touched = time.Now()
+		s.mu.Unlock()
+		send("ready", e.info)
+		return
+	}
+	j, ok := s.loading[k]
+	if !ok {
+		j = &job{done: make(chan struct{}), waking: make(chan struct{})}
+		s.loading[k] = j
+		go s.run(k, ds, rg, j)
+	}
+	s.mu.Unlock()
+
+	for {
+		j.mu.Lock()
+		frac, stage, wake := j.frac, j.stage, j.waking
+		j.mu.Unlock()
+		send("progress", map[string]any{"frac": frac, "stage": stage})
+		select {
+		case <-j.done:
+			if j.err != nil {
+				send("fail", map[string]string{"error": j.err.Error()})
+				return
+			}
+			s.mu.Lock()
+			e := s.frames[k]
+			s.mu.Unlock()
+			if e == nil {
+				send("fail", map[string]string{"error": "evicted, retry"})
+				return
+			}
+			send("ready", e.info)
+			return
+		case <-wake:
+		case <-r.Context().Done():
+			return
+		}
+	}
+}
+
+func (s *Server) run(k, ds, rg string, j *job) {
+	set := func(f float64, st string) {
+		j.mu.Lock()
+		j.frac, j.stage = f, st
+		close(j.waking)
+		j.waking = make(chan struct{})
+		j.mu.Unlock()
+	}
+	defer func() {
+		s.mu.Lock()
+		delete(s.loading, k)
+		s.mu.Unlock()
+		close(j.done)
+	}()
+	t0 := time.Now()
+	fr, err := s.reg.Fetch(context.Background(), ds, rg, func(f float64, st string) { set(0.8*f, st) })
+	if err != nil {
+		j.err = err
+		return
+	}
+	t1 := time.Now()
+	set(0.82, "removing sky background")
+	p := pipeline.Prepare(fr)
+	t2 := time.Now()
+	set(0.92, "building zoom levels")
+	py := pipeline.BuildPyramid(p)
+	t3 := time.Now()
+	scales := make([]float64, len(p.Stats))
+	for i, st := range p.Stats {
+		scales[i] = st.Scale
+	}
+	info := FrameInfo{Key: k, Dataset: fr.Dataset, Region: fr.Region, W: fr.W, H: fr.H, Channels: fr.Channels,
+		Stats: p.Stats, Auto: pipeline.Auto(p), TileSize: pipeline.TileSize, Scales: scales, WCS: fr.WCS,
+		Prestretched: fr.Prestretched, Notes: fr.Notes, Moods: color.Moods,
+		Timing: map[string]float64{"fetch": ms(t1.Sub(t0)), "prepare": ms(t2.Sub(t1)), "pyramid": ms(t3.Sub(t2))}}
+	if info.Notes == nil {
+		info.Notes = []string{}
+	}
+	for _, l := range py.Levels {
+		info.Levels = append(info.Levels, LevelInfo{l.Z, l.W, l.H})
+	}
+	s.mu.Lock()
+	s.frames[k] = &entry{info: info, prep: p, pyr: py, scales: scales, touched: time.Now()}
+	for len(s.frames) > s.keep { // evict least recently used
+		var oldK string
+		var old time.Time
+		for kk, e := range s.frames {
+			if oldK == "" || e.touched.Before(old) {
+				oldK, old = kk, e.touched
+			}
+		}
+		delete(s.frames, oldK)
+	}
+	s.mu.Unlock()
+	log.Printf("loaded %s: %dx%d×%d fetch %.0fms prepare %.0fms pyramid %.0fms", k, fr.W, fr.H, len(fr.Channels),
+		info.Timing["fetch"], info.Timing["prepare"], info.Timing["pyramid"])
+}
+
+func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+
+func (s *Server) get(k string) *entry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.frames[k]
+	if e != nil {
+		e.touched = time.Now()
+	}
+	return e
+}
+
+func (s *Server) tile(w http.ResponseWriter, r *http.Request) {
+	e := s.get(r.PathValue("key"))
+	if e == nil {
+		http.Error(w, "frame not loaded", http.StatusGone)
+		return
+	}
+	z, err1 := strconv.Atoi(r.PathValue("z"))
+	x, err2 := strconv.Atoi(r.PathValue("x"))
+	y, err3 := strconv.Atoi(r.PathValue("y"))
+	if err := errors.Join(err1, err2, err3); err != nil || z < 0 || z >= len(e.pyr.Levels) {
+		http.Error(w, "bad tile", 400)
+		return
+	}
+	l := e.pyr.Levels[z]
+	if x < 0 || y < 0 || x*pipeline.TileSize >= l.W || y*pipeline.TileSize >= l.H {
+		http.Error(w, "tile out of range", 404)
+		return
+	}
+	b := e.pyr.Tile(z, x, y, e.scales)
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		w.Header().Set("Content-Encoding", "gzip")
+		gz, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
+		gz.Write(b)
+		gz.Close()
+		return
+	}
+	w.Write(b)
+}
+
+func (s *Server) pixel(w http.ResponseWriter, r *http.Request) {
+	e := s.get(r.PathValue("key"))
+	if e == nil {
+		http.Error(w, "frame not loaded", http.StatusGone)
+		return
+	}
+	x, err1 := strconv.Atoi(r.URL.Query().Get("x"))
+	y, err2 := strconv.Atoi(r.URL.Query().Get("y"))
+	fr := e.prep.Frame
+	if err1 != nil || err2 != nil || x < 0 || y < 0 || x >= fr.W || y >= fr.H {
+		http.Error(w, "outside image", 400)
+		return
+	}
+	type val struct {
+		Filter     string   `json:"filter"`
+		Raw        *float64 `json:"raw"`        // as read (sky included)
+		Calibrated *float64 `json:"calibrated"` // sky plane removed
+		Unit       string   `json:"unit"`
+	}
+	out := struct {
+		X      int     `json:"x"`
+		Y      int     `json:"y"`
+		Values []val   `json:"values"`
+		RA     float64 `json:"ra"`
+		Dec    float64 `json:"dec"`
+		RAStr  string  `json:"raStr"`
+		DecStr string  `json:"decStr"`
+		HasWCS bool    `json:"hasWcs"`
+	}{X: x, Y: y, Values: []val{}}
+	for c, ch := range fr.Channels {
+		v := float64(ch.Pix[y*fr.W+x])
+		vv := val{Filter: ch.Filter, Unit: ch.Unit}
+		if !math.IsNaN(v) {
+			b := e.prep.Stats[c].Background
+			raw := v + b[0] + b[1]*float64(x) + b[2]*float64(y)
+			vv.Raw, vv.Calibrated = &raw, &v
+		}
+		out.Values = append(out.Values, vv)
+	}
+	if fr.WCS != nil {
+		out.HasWCS = true
+		out.RA, out.Dec = fr.WCS.PixToWorld(float64(x), float64(y))
+		out.RAStr, out.DecStr = wcs.FormatRA(out.RA), wcs.FormatDec(out.Dec)
+	}
+	writeJSON(w, out)
+}
+
+func (s *Server) export(w http.ResponseWriter, r *http.Request) {
+	e := s.get(r.PathValue("key"))
+	if e == nil {
+		http.Error(w, "frame not loaded", http.StatusGone)
+		return
+	}
+	var par pipeline.Params
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&par); err != nil {
+		http.Error(w, "bad params: "+err.Error(), 400)
+		return
+	}
+	if len(par.Channels) != len(e.prep.Frame.Channels) {
+		http.Error(w, "params do not match this frame's channels", 400)
+		return
+	}
+	bits := 16
+	if r.URL.Query().Get("bits") == "8" {
+		bits = 8
+	}
+	img := pipeline.Render(e.prep, par)
+	fr := e.prep.Frame
+	recipe, _ := json.Marshal(par)
+	meta := map[string]string{
+		"Title":    fr.Dataset.Title + " - " + fr.Region.Name,
+		"Credit":   fr.Dataset.Credit,
+		"Source":   fmt.Sprintf("dataset %s, region %s, filters %s", fr.Dataset.ID, fr.Region.ID, strings.Join(fr.Region.Filters, " ")),
+		"Software": "roman (github.com/umarbektokyo/roman)",
+		"Comment":  "Filters mapped to colors by wavelength (shortest = blue). Processing recipe in 'Recipe'.",
+		"Recipe":   string(recipe),
+	}
+	if fr.Dataset.Synthetic {
+		meta["Disclaimer"] = "SYNTHETIC DATA. Not a real observation by the Nancy Grace Roman Space Telescope."
+	}
+	if fr.WCS != nil {
+		b, _ := json.Marshal(fr.WCS.FITSCards())
+		meta["WCS"] = string(b)
+	}
+	var buf bytes.Buffer
+	if err := export.PNG(&buf, export.RGB{W: img.W, H: img.H, Pix: img.Pix}, bits, meta); err != nil {
+		httpErr(w, err)
+		return
+	}
+	name := strings.NewReplacer("~", "_", "/", "_").Replace(e.info.Key)
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="roman_%s_%dbit.png"`, filepath.Base(name), bits))
+	w.Write(buf.Bytes())
+}

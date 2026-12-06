@@ -35,11 +35,18 @@ type Pct struct {
 	V float64 `json:"v"`
 }
 
-// Histogram has equal-width bins over [Lo, Hi].
+// Histogram bins are equal-width in u = asinh((v-Lo)/K), from v=Lo to v=Hi,
+// so both the sky peak and the long bright tail are readable.
 type Histogram struct {
 	Lo     float64 `json:"lo"`
 	Hi     float64 `json:"hi"`
+	K      float64 `json:"k"`
 	Counts []int   `json:"counts"`
+}
+
+// HistX maps a value to [0,1] along the histogram axis (web/app.js mirrors it).
+func (h Histogram) HistX(v float64) float64 {
+	return math.Asinh((v-h.Lo)/h.K) / math.Asinh((h.Hi-h.Lo)/h.K)
 }
 
 // Prepared is a frame ready for rendering: background-subtracted channels.
@@ -253,7 +260,7 @@ func Measure(pix []float32) Stats {
 	}
 	if len(s) == 0 {
 		st.Min, st.Max, st.Scale = 0, 0, 1
-		st.Hist = Histogram{Counts: make([]int, 0)}
+		st.Hist = Histogram{K: 1, Counts: make([]int, 0)}
 		return st
 	}
 	slices.Sort(s)
@@ -273,9 +280,10 @@ func Measure(pix []float32) Stats {
 		hi = lo + 1
 	}
 	const nb = 256
-	st.Hist = Histogram{Lo: lo, Hi: hi, Counts: make([]int, nb)}
+	k := math.Max(2*st.Sigma, (hi-lo)*1e-4)
+	st.Hist = Histogram{Lo: lo, Hi: hi, K: k, Counts: make([]int, nb)}
 	for _, v := range s {
-		b := int((v - lo) / (hi - lo) * nb)
+		b := int(st.Hist.HistX(v) * nb)
 		if b >= 0 && b < nb {
 			st.Hist.Counts[b]++
 		}

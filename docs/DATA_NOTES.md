@@ -27,3 +27,8 @@ Source: Roman WFI optical elements table, from memory. **Verify against roman-do
 ## Our synthetic files
 
 `tools/synth` writes one file per detector per filter: `<dataset>_WFI0n_<filter>_cal.asdf`. The tree follows the known L2 layout (`roman.meta`, `roman.data` float32, `roman.dq` uint32 hot-pixel flags). We add our own `roman.meta.synthetic: true` and `roman.meta.approx_wcs` (TAN: crval, crpix, cd). **Those two keys are ours, not Roman's.** The ASDF adapter uses `approx_wcs` only if it's present.
+
+## Verified compatibility
+
+- Python `asdf` 6.0.0 opens our synthetic files (dtype, shape, meta OK).
+- Our reader opens files written by Python `asdf` 6.0.0 with no compression, zlib and bzp2, including big-endian float64 (`core/asdf/testdata`).
