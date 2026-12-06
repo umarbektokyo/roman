@@ -190,7 +190,7 @@ func makeStars(rng *rand.Rand, c Config, W, H int) []star {
 		out = append(out, star{rng.Float64() * float64(W), rng.Float64() * float64(H), magFlux(mag), temp})
 	}
 	if c.Scene == "nebula" { // a young, blue cluster near the nebula's heart
-		cx, cy := 0.58*float64(W), 0.46*float64(H)
+		cx, cy := clusterX*float64(W), clusterY*float64(H)
 		for range 260 {
 			r := 70 * math.Abs(rng.NormFloat64())
 			t := rng.Float64() * 2 * math.Pi
@@ -248,13 +248,13 @@ func makeGalaxies(rng *rand.Rand, c Config, W, H int) []galaxy {
 		g.n = 0.8 + 3.2*g.red
 		g.flux = magFlux(19+6*rng.Float64()) * (g.re / 4)
 		if c.Scene == "deepfield" && i < 3 { // a few big showpieces
-			g.re = 40 + 30*rng.Float64()
-			g.flux = magFlux(13.5 + rng.Float64())
+			g.re = 55 + 45*rng.Float64()
+			g.flux = magFlux(12.8 + rng.Float64())
 			g.q = 0.55 + 0.4*rng.Float64()
 			g.red = 0.15 * rng.Float64()
-			g.n = 1
+			g.n = 0.7
 			g.arms = 0.9
-			g.pitch = 0.25 + 0.2*rng.Float64()
+			g.pitch = 0.2 + 0.08*rng.Float64()
 		}
 		out = append(out, g)
 	}
@@ -279,13 +279,20 @@ func addGalaxy(img []float64, W, H int, g galaxy, lam float64) {
 			val := math.Exp(-bn * (math.Pow(rr/g.re, 1/g.n) - 1))
 			if g.arms > 0 {
 				th := math.Atan2(v, u)
-				phase := 2*th - math.Log(rr/g.re+0.05)/math.Tan(g.pitch)
-				arm := 0.5 + 0.5*math.Cos(phase)
-				arm = math.Pow(arm, 3)
+				rn := math.Max(rr/g.re, 0.25)
+				phase := 2*th - math.Log(rn)/math.Tan(g.pitch)
+				arm := math.Pow(0.5+0.5*math.Cos(phase), 4)
+				// clumpy star-forming knots along the arms
+				knots := 0.55 + 0.9*valueNoise(uint64(g.x*7+g.y), u/6, v/6)
+				fade := smooth01(rr / (0.35 * g.re)) // arms start outside the bulge
 				// arms are bluer (young stars): stronger at short wavelengths
-				val *= 0.35 + g.arms*arm*math.Pow(1.3/lam, 0.9)
-				// compact red bulge
-				val += 3 * math.Exp(-rr*rr/(2*(0.15*g.re)*(0.15*g.re))) * math.Pow(lam/1.3, 0.6)
+				val *= 0.45 + fade*g.arms*1.8*arm*knots*math.Pow(1.3/lam, 1.1)
+				// dust lane on the inner edge of each arm absorbs blue light
+				lane := math.Pow(0.5+0.5*math.Cos(phase+0.9), 12) * fade
+				val *= 1 - 0.55*lane*math.Pow(1.3/lam, 0.7)
+				// red-yellow bulge
+				bs := 0.12 * g.re
+				val += 4 * math.Exp(-rr*rr/(2*bs*bs)) * math.Pow(lam/1.3, 0.7)
 			}
 			img[py*W+px] += norm * val
 		}
@@ -294,17 +301,20 @@ func addGalaxy(img []float64, W, H int, g galaxy, lam float64) {
 
 // nebula holds scalar fields shared by all filters.
 type nebula struct {
-	gas, dust []float32
+	gas, dust, ion []float32 // ion: how close to the hot cluster (0..1)
 }
 
+// where the young cluster (and the nebula's heart) sits, as a fraction of the mosaic
+const clusterX, clusterY = 0.63, 0.30
+
 func makeNebula(c Config, W, H int) nebula {
-	n := nebula{gas: make([]float32, W*H), dust: make([]float32, W*H)}
+	n := nebula{gas: make([]float32, W*H), dust: make([]float32, W*H), ion: make([]float32, W*H)}
 	strength := 1.0
 	if c.Scene == "deepfield" {
 		strength = 0.15 // faint galactic cirrus only
 	}
 	s := c.Seed
-	cx, cy := 0.58*float64(W), 0.46*float64(H)
+	cx, cy := clusterX*float64(W), clusterY*float64(H)
 	diag := math.Hypot(float64(W), float64(H))
 	parallelRows(H, func(y int) {
 		for x := range W {
@@ -321,6 +331,7 @@ func makeNebula(c Config, W, H int) nebula {
 			dust := fbm(s+51, fx*2+wx, fy*2-wy, 6)
 			dust = math.Max(0, dust-0.5) * 3
 			n.gas[y*W+x] = float32(g)
+			n.ion[y*W+x] = float32(math.Exp(-d * d * 30))
 			n.dust[y*W+x] = float32(dust * strength)
 		}
 	})
@@ -331,22 +342,25 @@ func addNebula(img []float64, n nebula, lam float64, scene string) {
 	// Hα (0.656 µm) sits in F062: ionized gas glows most in the bluest filter.
 	// Warm dust emits and scatters more at long wavelengths. Dust absorbs
 	// more at short wavelengths (extinction ∝ 1/λ).
-	line := 0.0
-	if lam < 0.75 {
-		line = 1.6
-	}
-	cont := 0.55 * math.Pow(lam/1.3, -0.4)
-	warm := 0.4 * math.Pow(lam/1.3, 2)
+	// Near the cluster the gas is ionized and glows at short wavelengths;
+	// farther out it's cooler and redder. Pure fiction tuned to look plausible.
+	short := math.Exp(-math.Pow((lam-0.62)/0.3, 2))
+	long := math.Pow(lam/2.1, 2)
 	ext := 1.4 / lam
 	amp := 3.0
 	if scene == "deepfield" {
-		amp = 1.5
+		amp, short = 1.2, 0.3+0.7*short
 	}
 	for i := range img {
-		g, d := float64(n.gas[i]), float64(n.dust[i])
-		img[i] += amp * (g*(line+cont) + 0.6*d*g*warm + 0.05*d*warm)
+		g, d, io := float64(n.gas[i]), float64(n.dust[i]), float64(n.ion[i])
+		img[i] += amp * (g*io*(2.6*short+0.25) + g*(1-io)*(0.25+1.1*long) + 0.5*d*g*long)
 		img[i] *= math.Exp(-ext * d * 0.8)
 	}
+}
+
+func smooth01(t float64) float64 {
+	t = math.Min(math.Max(t, 0), 1)
+	return t * t * (3 - 2*t)
 }
 
 // --- deterministic, order-independent noise -------------------------------

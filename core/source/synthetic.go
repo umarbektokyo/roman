@@ -108,6 +108,9 @@ func (s *Synthetic) Fetch(ctx context.Context, id, region string, p Progress) (*
 	if !ok {
 		return nil, fmt.Errorf("dataset %q: %w", id, ErrNotFound)
 	}
+	if p == nil {
+		p = func(float64, string) {}
+	}
 	s.mu.Lock()
 	if !s.ready(id) {
 		m := synth.Generate(pr.Config, func(f float64) { p(0.75*f, "generating synthetic sky") })
