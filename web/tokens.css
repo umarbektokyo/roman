@@ -38,13 +38,15 @@
   /* status (labels and errors only, never decorative) */
   --warn:       #ff9b7a;
 
-  /* type: one monospace family, upright only, like an instrument readout */
-  --font-ui:      ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
-  --font-display: var(--font-ui);
+  /* type: Inter for reading and controls; one monospace for titles and every
+     measured value (coordinates, wavelengths, counts, times). Upright only. */
+  --font-ui:      "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono:    ui-monospace, "SF Mono", "JetBrains Mono", "IBM Plex Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  --font-display: var(--font-mono);
   --r: 2px;  /* corners: square, with the edge just taken off */
   --fs-xs: 10.5px; --fs-s: 11px; --fs-m: 12px; --fs-l: 14px; --fs-xl: 20px;
   /* site pages (gallery, home) read at a larger size than the editor */
-  --fs-body: 14px; --fs-title: 24px; --fs-hero: clamp(30px, 5vw, 60px);
+  --fs-body: 15px; --fs-title: 24px; --fs-hero: clamp(30px, 4.6vw, 54px);
   --w-regular: 400;
   --w-medium: 500;
   --tracking: 0;
