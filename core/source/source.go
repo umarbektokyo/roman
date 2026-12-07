@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/umarbektokyo/roman/core/wcs"
@@ -24,6 +25,7 @@ type Dataset struct {
 	Synthetic   bool   `json:"synthetic"`       // not a real observation (ours or someone's simulation)
 	Label       string `json:"label,omitempty"` // honest one-line badge when Synthetic; empty = "synthetic data · not a real observation"
 	Ready       bool   `json:"ready"`           // already local; Fetch won't download/generate
+	Telescope   string `json:"telescope"`       // "roman" or "webb"; empty means roman
 }
 
 // Region is a part of a dataset that can be loaded on its own (a detector,
@@ -159,5 +161,23 @@ func (r *Registry) Fetch(ctx context.Context, id, region string, p Progress) (*F
 	if p == nil {
 		p = func(float64, string) {}
 	}
-	return s.Fetch(ctx, id, region, p)
+	parts := strings.Split(region, "+")
+	if len(parts) == 1 {
+		return s.Fetch(ctx, id, region, p)
+	}
+	if len(parts) > MaxCells {
+		return nil, fmt.Errorf("at most %d regions at once", MaxCells)
+	}
+	frames := make([]*Frame, len(parts))
+	n := float64(len(parts))
+	for i, g := range parts {
+		lo := float64(i) / n
+		fr, err := s.Fetch(ctx, id, g, func(f float64, st string) { p(lo+f/n*0.95, fmt.Sprintf("%d of %d · %s", i+1, len(parts), st)) })
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", g, err)
+		}
+		frames[i] = fr
+	}
+	p(0.97, "joining regions")
+	return Mosaic(frames)
 }

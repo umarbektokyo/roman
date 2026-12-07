@@ -21,22 +21,19 @@
       <div class="meter"><div id="loaderBar"></div></div>
       <div id="loaderNum" class="num">0</div>
     </div>
-    <div id="empty" hidden><p>nothing loaded</p><button class="text accent" data-open-picker>choose data →</button></div>
+    <div id="empty" hidden><p>Nothing open yet.</p><button class="pill" data-open-picker>Choose a patch of sky</button></div>
     <div id="compareTag" hidden>auto</div>
   </section>
 
   <header id="top">
     <div class="ident">
-      <span class="word">roman</span>
-      <span class="title" id="title">—</span>
-      <span class="synth" id="synth" hidden>synthetic data · not a real observation</span>
+      <a class="brand" href="/" title="Home"><img src="/icon.svg" alt="Roman, home" width="24" height="24"></a>
+      <button class="field" id="btnData" title="Change the patch of sky (D)"><span class="title" id="title">Choose a patch of sky</span><svg class="chev" viewBox="0 0 10 6" width="10" height="6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg></button>
+      <span class="synth" id="synth" hidden>synthetic</span>
     </div>
     <nav class="acts">
-      <a class="text" href="/feed" title="Gallery">gallery</a>
-      <button class="text" id="btnData" title="Pick data (D)">data</button>
-      <button class="text" id="btnShare" title="Copy a link to this exact image (S)">share</button>
-      <button class="text" id="btnExport" title="Export full resolution, with an optional info plate (E)">export</button>
-      <button class="text accent" id="btnPost" title="Post to the gallery (P)">post</button>
+      <button class="pill ghost" id="btnExport" title="Download full resolution (E)">Download</button>
+      <button class="pill" id="btnPost" title="Post to the gallery (P)">Post</button>
     </nav>
   </header>
 
@@ -112,8 +109,8 @@
   </footer>
 </div>
 
-<div id="picker" class="sheet" hidden role="dialog" aria-label="Choose data">
-  <div class="sheet-head"><h2>data</h2><button class="text" data-close>close · esc</button></div>
+<div id="picker" class="sheet" hidden role="dialog" aria-label="Choose a patch of sky">
+  <div class="sheet-head"><h2>Choose a patch of sky</h2><button class="text" data-close>Close · Esc</button></div>
   <div class="picker-body">
     <ol id="dsList" class="dslist"></ol>
     <div class="dsright"><div id="skyMap"></div><div id="dsDetail" class="dsdetail"></div></div>
@@ -160,7 +157,7 @@
   <div class="sheet-head"><h2>export</h2><button class="text" data-close>close · esc</button></div>
   <div class="ex-body">
     <div class="plates" id="plates" role="radiogroup" aria-label="Plate style"></div>
-    <p class="faint" id="exNote">Full resolution, 16-bit PNG. The picture's pixels are never changed: the plate is added around them.</p>
+    <p class="faint" id="exNote">Full resolution, 16-bit PNG. The picture is never changed. The gold edge sits beside it and carries the whole recipe as a code: drop the file back on Roman to remix it.</p>
     <button class="text accent go" id="exGo">export →</button>
   </div>
 </div>

@@ -1,0 +1,22 @@
+<!doctype html><meta charset="utf-8"><title>Logo options</title>
+<style>body{background:#07080a;color:#ddd;font:14px Inter,system-ui;margin:32px}.row{display:flex;gap:48px;flex-wrap:wrap}figure{margin:0;text-align:center}figure svg{display:block;margin-bottom:10px}.s{display:flex;gap:12px;align-items:end;justify-content:center;margin-top:8px}b{color:#e0ad4a}</style>
+<h2>Logo options</h2><div class="row" id="r"></div>
+<script>
+const defs=`<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="10" y1="8" x2="54" y2="58"><stop offset="0" stop-color="#fbe7a1"/><stop offset=".45" stop-color="#e0ad4a"/><stop offset="1" stop-color="#8f5a1d"/></linearGradient></defs>`;
+const hex=(cx,cy,r)=>{let p=[];for(let i=0;i<6;i++){const a=Math.PI/180*(60*i-30);p.push((cx+r*Math.cos(a)).toFixed(2)+','+(cy+r*Math.sin(a)).toFixed(2))}return `<polygon points="${p.join(' ')}"/>`};
+// 18 hexes: rings 1 and 2 around an empty centre (flat-packed pointy hexes)
+function honey(r,gap,extra=''){const s=r*Math.sqrt(3)+gap;let out='';const dirs=[[1,0],[0.5,0.866],[-0.5,0.866],[-1,0],[-0.5,-0.866],[0.5,-0.866]];
+ const ax=[];for(let q=-2;q<=2;q++)for(let rr=-2;rr<=2;rr++){const z=-q-rr;const d=Math.max(Math.abs(q),Math.abs(rr),Math.abs(z));if(d>=1&&d<=2)ax.push([q,rr])}
+ for(const[q,rr]of ax){const x=32+s*(q+rr/2),y=32+s*rr*0.866;out+=hex(x,y,r)}
+ return `<rect width="64" height="64" rx="14" fill="#07080a"/><g fill="url(#g)">${out}</g>${extra}`}
+const A=honey(5.1,0.9);
+const B=honey(5.1,0.9,`<g stroke="#e0ad4a" stroke-width="1" opacity=".9"><line x1="32" y1="32" x2="32" y2="6"/><line x1="32" y1="32" x2="9.5" y2="45"/><line x1="32" y1="32" x2="54.5" y2="45"/></g><circle cx="32" cy="32" r="3.2" fill="#fbe7a1" stroke="#07080a" stroke-width="1"/>`);
+// C: Roman's real optics: one gold primary, secondary, three struts
+const C=`<rect width="64" height="64" rx="14" fill="#07080a"/><circle cx="32" cy="32" r="23" fill="url(#g)"/><circle cx="32" cy="32" r="7.5" fill="#07080a"/><g stroke="#07080a" stroke-width="2.4"><line x1="32" y1="24.5" x2="32" y2="8"/><line x1="25.5" y1="35.7" x2="11.6" y2="43.7"/><line x1="38.5" y1="35.7" x2="52.4" y2="43.7"/></g><circle cx="32" cy="32" r="4.2" fill="url(#g)"/>`;
+// D: current (detectors) for reference
+const opts=[['A · 18 gold hex mirrors',A],['B · Hex mirrors + secondary and struts',B],['C · Roman\'s single gold mirror, struts',C]];
+const r=document.getElementById('r');
+for(const[n,s]of opts){const f=document.createElement('figure');const big=`<svg viewBox="0 0 64 64" width="220" height="220">${defs}${s}</svg>`;
+ f.innerHTML=big+`<div class="s">${[64,32,16].map(z=>`<svg viewBox="0 0 64 64" width="${z}" height="${z}">${defs}${s}</svg>`).join('')}</div><figcaption><b>${n}</b></figcaption>`;r.append(f)}
+fetch('/web/icon.svg').then(r=>r.text()).then(t=>{const f=document.createElement('figure');f.innerHTML=`<div style="width:220px;height:220px">${t.replace('<svg','<svg width="220" height="220"')}</div><figcaption>current (camera detectors)</figcaption>`;r.append(f)});
+</script>

@@ -124,6 +124,12 @@ func New(sources ...source.Source) *Server {
 		w.Header().Set("Cache-Control", "no-cache")
 		files.ServeHTTP(w, r)
 	}))
+	editor, _ := fs.ReadFile(web.FS, "index.html")
+	s.mux.HandleFunc("GET /develop", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Write(editor)
+	})
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
 	s.mux.HandleFunc("GET /api/datasets", s.datasets)
 	s.mux.HandleFunc("GET /api/datasets/{id}/regions", s.regions)

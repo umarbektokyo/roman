@@ -140,6 +140,17 @@ func TestAccountsAndPosts(t *testing.T) {
 		t.Errorf("user feed %v", m)
 	}
 
+	// profile: name and bio, line breaks kept, control characters dropped
+	if _, m := a.do("POST", "/api/profile", `{"name":"Ann \u0007Lee","bio":"line one\nline two\n\n\n\n\nsix"}`, true); m["user"].(map[string]any)["bio"] != "line one\nline two" || m["user"].(map[string]any)["name"] != "Ann Lee" {
+		t.Errorf("profile %v", m)
+	}
+	if code, _ := b.do("POST", "/api/profile", `{"bio":"x"}`, false); code != 403 {
+		t.Errorf("profile without CSRF header: %d", code)
+	}
+	if _, m := a.do("GET", "/api/feed?user=ann", "", false); m["user"].(map[string]any)["likes"] != 1.0 {
+		t.Errorf("likes received %v", m["user"])
+	}
+
 	// sky map: newest post per region
 	_, m = a.do("GET", "/api/sky/synth-deep", "", false)
 	if c := m["regions"].(map[string]any)["mosaic"].(map[string]any); c["n"] != 2.0 || c["post"].(map[string]any)["id"] != rid {
@@ -224,5 +235,88 @@ func TestLoginLimitsAndPassword(t *testing.T) {
 	}
 	if !errors.Is(ErrNotLoaded, ErrNotLoaded) {
 		t.Fatal()
+	}
+}
+
+func TestCommentsFollowsActivity(t *testing.T) {
+	_, ts := setup(t)
+	a, b := newClient(t, ts), newClient(t, ts)
+	a.do("POST", "/api/signup", `{"handle":"ann","password":"correct horse"}`, true)
+	b.do("POST", "/api/signup", `{"handle":"bob","password":"another pass"}`, true)
+	_, m := a.do("POST", "/api/posts", `{"key":"k1","params":{"ex":0.5},"title":"Orion"}`, true)
+	id := m["post"].(map[string]any)["id"].(string)
+
+	// comments: logged out is refused, empty is refused, the count shows on the post
+	if code, _ := newClient(t, ts).do("POST", "/api/posts/"+id+"/comments", `{"text":"hi"}`, true); code != 401 {
+		t.Errorf("comment logged out: %d", code)
+	}
+	if code, _ := b.do("POST", "/api/posts/"+id+"/comments", `{"text":"   "}`, true); code != 400 {
+		t.Errorf("empty comment: %d", code)
+	}
+	_, m = b.do("POST", "/api/posts/"+id+"/comments", `{"text":"  that red!  "}`, true)
+	cid := m["comment"].(map[string]any)["id"].(string)
+	if m["comment"].(map[string]any)["text"] != "that red!" {
+		t.Errorf("comment %v", m)
+	}
+	_, m = a.do("GET", "/api/posts/"+id+"/comments", "", false)
+	if c := m["comments"].([]any); len(c) != 1 || !c[0].(map[string]any)["canDelete"].(bool) {
+		t.Errorf("post owner should see and be able to delete the comment: %v", m)
+	}
+	_, m = a.do("GET", "/api/posts/"+id, "", false)
+	if m["post"].(map[string]any)["comments"] != 1.0 {
+		t.Errorf("comment count %v", m["post"])
+	}
+
+	// follow: counts, following feed, can't follow yourself
+	if code, _ := b.do("POST", "/api/follow/bob", `{"on":true}`, true); code != 400 {
+		t.Errorf("self follow: %d", code)
+	}
+	_, m = b.do("POST", "/api/follow/ann", `{"on":true}`, true)
+	if m["followers"] != 1.0 {
+		t.Errorf("followers %v", m)
+	}
+	_, m = b.do("GET", "/api/feed?sort=following", "", false)
+	if p := m["posts"].([]any); len(p) != 1 {
+		t.Errorf("following feed %v", m)
+	}
+	_, m = b.do("GET", "/api/feed?user=ann", "", false)
+	if u := m["user"].(map[string]any); u["followed"] != true || u["followers"] != 1.0 {
+		t.Errorf("profile follow state %v", u)
+	}
+	if code, _ := newClient(t, ts).do("GET", "/api/feed?sort=following", "", false); code != 401 {
+		t.Errorf("following feed logged out: %d", code)
+	}
+
+	// activity: ann sees the like, comment and follow from bob, newest first; reading clears unread
+	b.do("POST", "/api/posts/"+id+"/like", `{"on":true}`, true)
+	b.do("POST", "/api/posts/"+id+"/like", `{"on":false}`, true)
+	b.do("POST", "/api/posts/"+id+"/like", `{"on":true}`, true) // one event, not two
+	_, m = a.do("GET", "/api/activity", "", false)
+	ev := m["events"].([]any)
+	if len(ev) != 3 || m["unread"] != 3.0 || ev[0].(map[string]any)["kind"] != "like" {
+		t.Errorf("activity %v", m)
+	}
+	if _, me := a.do("GET", "/api/me", "", false); me["user"].(map[string]any)["unread"] != 3.0 {
+		t.Errorf("unread in /api/me %v", me)
+	}
+	a.do("POST", "/api/activity/seen", `{}`, true)
+	if _, m = a.do("GET", "/api/activity", "", false); m["unread"] != 0.0 {
+		t.Errorf("unread after seen %v", m["unread"])
+	}
+	_, m = b.do("GET", "/api/activity", "", false)
+	if len(m["events"].([]any)) != 0 {
+		t.Errorf("bob's own actions are not his activity: %v", m)
+	}
+
+	// delete a comment, then undo it
+	if code, _ := a.do("DELETE", "/api/comments/"+cid, "", true); code != 200 {
+		t.Errorf("owner deletes comment: %d", code)
+	}
+	if _, m = a.do("GET", "/api/posts/"+id+"/comments", "", false); len(m["comments"].([]any)) != 0 {
+		t.Errorf("deleted comment still listed")
+	}
+	b.do("DELETE", "/api/comments/"+cid+"?undo=1", "", true)
+	if _, m = a.do("GET", "/api/posts/"+id+"/comments", "", false); len(m["comments"].([]any)) != 1 {
+		t.Errorf("undo did not restore the comment")
 	}
 }

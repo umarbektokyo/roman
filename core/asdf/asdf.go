@@ -24,52 +24,79 @@ import (
 
 var blockMagic = []byte{0xd3, 'B', 'L', 'K'}
 
-// File is a parsed ASDF file.
+// File is a parsed ASDF file. Binary blocks are read on demand, so a File
+// opened over a ranged network reader only fetches the arrays it reads.
 type File struct {
 	Tree   *yaml.Node // the document's root mapping
 	blocks []block
-	raw    []byte
+	r      io.ReaderAt
 }
 
 type block struct {
 	compression string
-	dataStart   int
-	usedSize    int
-	dataSize    int
+	dataStart   int64
+	usedSize    int64
+	dataSize    int64
 }
 
 // Parse reads an ASDF file held in memory.
-func Parse(raw []byte) (*File, error) {
-	if !bytes.HasPrefix(raw, []byte("#ASDF ")) {
-		return nil, errors.New("asdf: missing #ASDF header")
+func Parse(raw []byte) (*File, error) { return Open(bytes.NewReader(raw), int64(len(raw))) }
+
+// Open reads the tree and the block headers of an ASDF file of the given
+// size. Reads are sequential and small until an array is read.
+func Open(r io.ReaderAt, size int64) (*File, error) {
+	// the YAML tree: read in growing chunks until the first block magic
+	var head []byte
+	firstBlock := -1
+	for chunk := int64(64 << 10); ; chunk *= 2 {
+		n := min(chunk, size)
+		head = make([]byte, n)
+		if _, err := r.ReadAt(head, 0); err != nil && err != io.EOF {
+			return nil, err
+		}
+		if !bytes.HasPrefix(head, []byte("#ASDF ")) {
+			return nil, errors.New("asdf: missing #ASDF header")
+		}
+		if firstBlock = bytes.Index(head, blockMagic); firstBlock >= 0 || n == size {
+			break
+		}
+		if n > 256<<20 {
+			return nil, errors.New("asdf: tree larger than 256 MB")
+		}
 	}
-	yamlEnd := len(raw)
-	firstBlock := bytes.Index(raw, blockMagic)
+	yamlEnd := len(head)
 	if firstBlock >= 0 {
 		yamlEnd = firstBlock
 	}
 	var doc yaml.Node
-	if err := yaml.Unmarshal(raw[:yamlEnd], &doc); err != nil {
+	if err := yaml.Unmarshal(head[:yamlEnd], &doc); err != nil {
 		return nil, fmt.Errorf("asdf: yaml tree: %w", err)
 	}
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
 		return nil, errors.New("asdf: empty tree")
 	}
-	f := &File{Tree: doc.Content[0], raw: raw}
-	for off := firstBlock; off >= 0 && off+6 <= len(raw) && bytes.Equal(raw[off:off+4], blockMagic); {
-		hsize := int(binary.BigEndian.Uint16(raw[off+4:]))
-		h := raw[off+6:]
-		if hsize < 48 || len(h) < hsize {
+	f := &File{Tree: doc.Content[0], r: r}
+	hdr := make([]byte, 6+48)
+	for off := int64(firstBlock); off >= 0 && off+int64(len(hdr)) <= size; {
+		if _, err := r.ReadAt(hdr, off); err != nil && err != io.EOF {
+			return nil, err
+		}
+		if !bytes.Equal(hdr[:4], blockMagic) {
+			break // the block index or padding
+		}
+		hsize := int64(binary.BigEndian.Uint16(hdr[4:]))
+		h := hdr[6:]
+		if hsize < 48 {
 			return nil, fmt.Errorf("asdf: bad block header at %d", off)
 		}
 		b := block{
 			compression: strings.TrimRight(string(h[4:8]), "\x00"),
 			dataStart:   off + 6 + hsize,
-			usedSize:    int(binary.BigEndian.Uint64(h[16:])),
-			dataSize:    int(binary.BigEndian.Uint64(h[24:])),
+			usedSize:    int64(binary.BigEndian.Uint64(h[16:])),
+			dataSize:    int64(binary.BigEndian.Uint64(h[24:])),
 		}
-		alloc := int(binary.BigEndian.Uint64(h[8:]))
-		if b.dataStart+b.usedSize > len(raw) {
+		alloc := int64(binary.BigEndian.Uint64(h[8:]))
+		if b.dataStart+b.usedSize > size {
 			return nil, fmt.Errorf("asdf: block %d truncated", len(f.blocks))
 		}
 		f.blocks = append(f.blocks, b)
@@ -84,12 +111,18 @@ func (f *File) NumBlocks() int { return len(f.blocks) }
 // BlockCompression is the compression label of block i ("" for none).
 func (f *File) BlockCompression(i int) string { return f.blocks[i].compression }
 
+// BlockSize is the stored (possibly compressed) size of block i.
+func (f *File) BlockSize(i int) int64 { return f.blocks[i].usedSize }
+
 func (f *File) blockData(i int) ([]byte, error) {
 	if i < 0 || i >= len(f.blocks) {
 		return nil, fmt.Errorf("asdf: block %d out of range (have %d)", i, len(f.blocks))
 	}
 	b := f.blocks[i]
-	data := f.raw[b.dataStart : b.dataStart+b.usedSize]
+	data := make([]byte, b.usedSize)
+	if _, err := f.r.ReadAt(data, b.dataStart); err != nil && err != io.EOF {
+		return nil, fmt.Errorf("asdf: read block %d: %w", i, err)
+	}
 	var r io.Reader
 	switch b.compression {
 	case "":

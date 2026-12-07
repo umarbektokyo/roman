@@ -2,26 +2,29 @@
 
 Turn Nancy Grace Roman Space Telescope data into a good-looking color photo, with no astronomy knowledge needed, and share it in a gallery. Live at **https://roman.umarbek.dev**.
 
-Pick a dataset and a region on the sky map. The app fetches it, removes the sky glow, maps each infrared filter to a color, and develops it into an image that looks right before you touch anything.
+Pick a patch of sky that Roman has observed, on a sky map. The app downloads it from NASA's archive (MAST), removes the sky glow, maps each infrared filter to a color, and develops it into an image that looks right before you touch anything. Shift-click up to 4 neighbouring patches to join them into one picture.
+
+The site: `/` is a short intro for visitors and the newest pictures for people who are logged in. `/top` is the gallery, `/p/<id>` one picture, `/u/<handle>` a profile with a name and a bio, `/develop` the editor.
 
 - **Guided** mode: a light pad (exposure up/down, contrast left/right), a spectrum ribbon where each filter is a draggable color node, moods, hue shift, chroma, highlights, shadows, noise, sharpen, star removal, sky level, warmth and vignette. A crop frame (1:1, 4:5, 3:2, 16:9, phone) fills itself with the picture and shows thirds lines. "surprise" picks a palette; hold `\` to compare with auto. Point at any control and a one-line caption says what it does.
 - **Geek** mode shows the real pipeline as equations, in order. Click a line to switch that stage off. It also has histograms with draggable black/white points, the stretch curve, numeric inputs for every parameter, and raw/calibrated values with RA/Dec under the cursor.
 - **Gallery**: post a picture with a handle and password, like and remix other people's, open a picture by its link (`/p/<id>`) as a print on a wall, then "edit this" to open the recipe in the editor.
 - **Export**: full resolution, 16-bit PNG, optionally on an information plate (night strip, paper print, or a spec sheet with the data and the math). The picture's pixels are never changed; the plate is added around them.
 
-Real Roman science data isn't public yet (first images: 7 Dec 2026). Until then the app runs on **OpenUniverse 2024**, NASA's simulation of Roman's wide survey, on **synthetic** Roman-like data, and on **press images** you drop into a folder. Simulated and synthetic data are always labeled, in the UI, the gallery and every export.
+The data is **real Roman commissioning data** from MAST: Orion, the Large Magellanic Cloud, the Galactic bulge, M13 and three deep fields, all public with no proprietary period. Listing what exists needs nothing; downloading needs a free MAST token (`MAST_TOKEN`). `DEMO=1` adds the synthetic and simulated (OpenUniverse 2024) datasets for trying the UI offline. Those are always labeled, in the UI, the gallery and every export.
 
 ## Quick start
 
 ```bash
-make dev          # http://localhost:8080, generates the synthetic demo data on first load (~3 s)
+make dev          # http://localhost:8080, real Roman data (needs MAST_TOKEN in .env to download)
+make demo         # same, plus synthetic and simulated datasets
 make test         # gofmt check, go vet, all tests
 make build        # static binary in bin/roman
 cp .env.example .env && chmod 600 .env   # optional: see Settings
 docker compose up --build
 ```
 
-The first open of an OpenUniverse block downloads about 140 MB from NASA/IPAC IRSA's public S3 bucket (free, no account) and caches it in `data/openuniverse/`.
+Opening a Roman sky cell reads only the image arrays out of each filter's level-3 coadd (ranged HTTP reads) and caches them in `data/mast/cells/`. With `DEMO=1`, the first open of an OpenUniverse block downloads about 140 MB from NASA/IPAC IRSA's public S3 bucket (free, no account) and caches it in `data/openuniverse/`.
 
 To try press images: put PNG/JPEG files in `data/images/`, optionally with a `<file>.json` sidecar (`title`, `date`, `description`, `credit`). To try real ASDF files: put them in `data/asdf/<dataset-name>/`, run `go run ./tools/asdfinfo <file>` first and read "Real data" below.
 
@@ -32,6 +35,8 @@ To try press images: put PNG/JPEG files in `data/images/`, optionally with a `<f
 | `-addr` | `ADDR` | `:8080` | listen address |
 | `-data` | `DATA_DIR` | `data` | data root: `synth/`, `asdf/`, `images/`, `openuniverse/`, `social/` |
 | `-healthcheck` | | | probe `/healthz` on `-addr` and exit 0/1 (for the scratch image) |
+| | `MAST_TOKEN` | (none) | MAST API token for downloading Roman data. Free at https://auth.mast.stsci.edu/token. Without it, the sky map still lists everything, and opening a patch says what's missing. |
+| | `DEMO` | (off) | `1` adds the synthetic and OpenUniverse demo datasets |
 | | `ROMAN_SESSION_KEY` | generated | HMAC key for login cookies, at least 32 characters. If unset, one is generated in `data/social/session.key`. |
 | | `ROMAN_ADMIN` | (none) | handle of the admin account (may delete any post and reset passwords) |
 | | `ROMAN_ADMIN_PASSWORD` | (none) | creates the admin account with this password on first start, if the handle is free |
@@ -71,7 +76,8 @@ Export and gallery posts: the same recipe runs through core/pipeline.Render on t
 ## How it talks to other sites
 
 - **NASA/IPAC IRSA** (`nasa-irsa-simulations.s3.amazonaws.com`, public, free): the OpenUniverse 2024 coadds. The app reads the FITS header with an HTTP range request, then downloads only the science plane of each filter (about 29 MB of each 490 MB file). It identifies itself as `roman-photo/1` and downloads one block at a time.
-- Nothing else. There's no analytics and no third-party script; fonts are the system's.
+- **MAST** (`mast.stsci.edu`): the list of Roman observations per program (anonymous, cached 6 h in `data/mast/`), and the coadd files (with `MAST_TOKEN`; MAST answers with a short-lived signed S3 link, read with range requests).
+- Nothing else. There's no analytics and no third-party script. Fonts (Inter, Instrument Serif, both OFL) are served by the app.
 
 ## API
 
@@ -83,7 +89,7 @@ Export and gallery posts: the same recipe runs through core/pipeline.Render on t
 | `GET /api/tile/{key}/{z}/{x}/{y}` | float16 tile, gzip; `?q=8` for 8-bit asinh-coded; `?layer=s` for the starless layer |
 | `GET /api/pixel/{key}?x=&y=` | raw and calibrated values per filter, RA/Dec |
 | `POST /api/export/{key}?bits=16\|8` | body: recipe JSON → PNG. `?plate=1`: body `{params, plate (PNG, base64), x, y, style}` mounts the image on the plate. `?max=N` shrinks (previews). |
-| `GET /api/me` · `POST /api/signup\|login\|logout\|password` | account |
+| `GET /api/me` · `POST /api/signup\|login\|logout\|password\|profile` | account; `profile` sets `{name, bio}` |
 | `GET /api/feed?sort=new\|top&user=&offset=&limit=` | gallery, `{posts, next}` |
 | `GET /api/sky/{dataset}` | newest post and post count per region |
 | `GET /api/posts/{id}` · `POST /api/posts` · `DELETE /api/posts/{id}` · `POST /api/posts/{id}/restore\|like` | posts |
@@ -91,12 +97,12 @@ Export and gallery posts: the same recipe runs through core/pipeline.Render on t
 
 ## Real data: status and plan
 
-Checked 2026-12-06: Roman launched in 2026, but MAST has no public flight science data yet. The first images are to be shown on 7 Dec 2026 and go to MAST without a proprietary period. Details and sources are in [docs/DATA_NOTES.md](docs/DATA_NOTES.md).
+Checked 2026-12-06: MAST holds 647,239 public Roman observations from commissioning (Sep–Dec 2026), with no proprietary period. Seven programs with color (3+ filters) level-3 sky cells are offered. Details and sources are in [docs/DATA_NOTES.md](docs/DATA_NOTES.md).
 
 - `openuniverse` adapter: **works** on the real files (FITS, STG projection). The data is a simulation and is labeled so.
 - `image` adapter: **works**. Tested on our own PNG only.
 - `asdf` adapter: **works on our synthetic files and on files written by the Python `asdf` library.** Not yet run on a real Roman file. Real `gwcs` WCS isn't evaluated. lz4 compression isn't supported.
-- `mast` adapter: not written. It waits for the first real files, so the format is learned from them and not guessed.
+- `mast` adapter: lists the real commissioning programs and their level-3 sky cells, tested against a saved MAST response. **Reading a coadd is not finished:** the array path and the WCS inside a real Roman `_coadd.asdf` are still to be read from a real file (it needs `MAST_TOKEN`), per the rule of never guessing a format.
 
 ## Data and backups
 

@@ -1,6 +1,6 @@
 // Command icon rasterizes the app icon (web/icon.svg) to the PNG sizes
-// browsers and phones ask for. The shapes are drawn here directly from the
-// same geometry, supersampled, so no SVG renderer is needed.
+// browsers and phones ask for. The shapes are drawn here from the same
+// geometry, supersampled, so no SVG renderer is needed.
 //
 //	go run ./tools/icon -o web
 package main
@@ -17,80 +17,96 @@ import (
 	"path/filepath"
 )
 
-type rgb struct{ r, g, b float64 }
+// segments: centre x, centre y, rotation in degrees, in the 64-unit icon
+// space; the WFI's 18 detectors at their real focal-plane positions
+// (STScI pysiaf, PRDOPSRSOC-016, rolled so the columns stand upright).
+// Must match icon.svg and web/avatar.js.
+var segments = [][3]float64{
+	{11.84, 20.95, 0},
+	{11.79, 29.72, 0},
+	{11.73, 37.43, 0},
+	{19.89, 24.89, 0},
+	{19.87, 33.61, 0},
+	{19.86, 41.39, 0},
+	{27.98, 26.53, 0},
+	{27.95, 35.23, 0},
+	{27.94, 43.03, 0},
+	{36.07, 26.53, 0},
+	{36.05, 35.25, 0},
+	{36.03, 43.05, 0},
+	{44.16, 24.96, 0},
+	{44.14, 33.69, 0},
+	{44.12, 41.46, 0},
+	{52.23, 21.07, 0},
+	{52.23, 29.83, 0},
+	{52.27, 37.55, 0},
+}
 
-var (
-	bg     = rgb{0x07, 0x08, 0x0a}
-	ink    = rgb{0xe6, 0xe8, 0xec}
-	accent = rgb{0xa9, 0xc4, 0xff}
-)
+const side, corner = 7.0, 0.5
+
+type rgb struct{ r, g, b float64 }
 
 func mix(a, b rgb, t float64) rgb {
 	return rgb{a.r + (b.r-a.r)*t, a.g + (b.g-a.g)*t, a.b + (b.b-a.b)*t}
 }
 
-// segDist is the distance from p to the segment a–b.
-func segDist(px, py, ax, ay, bx, by float64) float64 {
-	dx, dy := bx-ax, by-ay
-	t := math.Max(0, math.Min(1, ((px-ax)*dx+(py-ay)*dy)/(dx*dx+dy*dy)))
-	return math.Hypot(px-ax-t*dx, py-ay-t*dy)
+// gold is the icon's gradient along (10,12)→(54,54).
+func gold(x, y float64) rgb {
+	dx, dy := 44.0, 42.0
+	t := math.Max(0, math.Min(1, ((x-10)*dx+(y-12)*dy)/(dx*dx+dy*dy)))
+	a, m, b := rgb{0xfb, 0xe7, 0xa1}, rgb{0xe0, 0xad, 0x4a}, rgb{0x8f, 0x5a, 0x1d}
+	if t < 0.45 {
+		return mix(a, m, t/0.45)
+	}
+	return mix(m, b, (t-0.45)/0.55)
 }
 
-// shade returns the colour at (x, y) in the 64-unit icon space, or ok=false
-// outside the rounded square (transparent).
+// inSegment reports whether (x, y) is on a segment, and where inside it
+// (0 at the top-left corner, 1 at the bottom-right) for the sheen.
+func inSegment(x, y float64) (bool, float64) {
+	for _, s := range segments {
+		a := -s[2] * math.Pi / 180
+		px, py := x-s[0], y-s[1]
+		u, v := px*math.Cos(a)-py*math.Sin(a), px*math.Sin(a)+py*math.Cos(a)
+		h := side/2 - corner
+		qx, qy := math.Max(math.Abs(u)-h, 0), math.Max(math.Abs(v)-h, 0)
+		if math.Hypot(qx, qy) <= corner {
+			return true, math.Max(0, math.Min(1, (u+v)/(2*side)+0.5))
+		}
+	}
+	return false, 0
+}
+
 func shade(x, y float64, full bool) (rgb, bool) {
-	// rounded square, rx 14 (full-bleed when the platform masks it itself)
 	if !full {
 		cx, cy := math.Max(14-x, math.Max(0, x-50)), math.Max(14-y, math.Max(0, y-50))
-		if math.Hypot(cx, cy) > 14 && cx > 0 && cy > 0 {
+		if cx > 0 && cy > 0 && math.Hypot(cx, cy) > 14 {
 			return rgb{}, false
 		}
 	}
-	c := bg
-	r := math.Hypot(x-30, y-34)
-	if r <= 21 { // mirror, radial gradient centred up and left
-		t := math.Min(1, math.Hypot(x-(30-21+0.42*42), y-(34-21+0.38*42))/(0.7*42))
-		c = mix(rgb{0x2a, 0x34, 0x47}, rgb{0x0c, 0x10, 0x17}, t)
+	if ok, t := inSegment(x, y); ok {
+		return mix(gold(x, y), rgb{255, 255, 255}, 0.55*math.Max(0, 1-t/0.5)), true
 	}
-	line := func(d, w float64, col rgb, a float64) {
-		if d <= w/2 {
-			c = mix(c, col, a)
-		}
-	}
-	line(math.Abs(r-14), 0.9, ink, 0.18)
-	line(math.Abs(r-21), 1.5, ink, 1)
-	// glint: an arc of radius 17 on the upper left of the mirror
-	if a := math.Atan2(y-34, x-30) * 180 / math.Pi; a > -152 && a < -117 {
-		line(math.Abs(r-17), 1.1, rgb{255, 255, 255}, 0.35)
-	}
-	for _, s := range [][4]float64{{30, 28, 30, 13}, {35.2, 37, 48.2, 44.5}, {24.8, 37, 11.8, 44.5}} {
-		line(segDist(x, y, s[0], s[1], s[2], s[3]), 1, ink, 1)
-	}
-	if r <= 5.5 {
-		c = bg
-	}
-	line(math.Abs(r-5.5), 1.3, ink, 1)
-	for _, s := range [][4]float64{{52, 5.5, 52, 18.5}, {46.4, 8.75, 57.6, 15.25}, {46.4, 15.25, 57.6, 8.75}} {
-		line(segDist(x, y, s[0], s[1], s[2], s[3]), 1.1, accent, 1)
-	}
-	if math.Hypot(x-52, y-12) <= 1.7 {
-		c = accent
-	}
-	return c, true
+	return rgb{0x07, 0x08, 0x0a}, true
 }
 
 func render(size int, full bool, scale float64) *image.NRGBA {
+	return renderWH(size, size, size, full, scale)
+}
+
+// renderWH draws the mark at size px into a w × h canvas, centred.
+func renderWH(w, h, size int, full bool, scale float64) *image.NRGBA {
 	const ss = 6
-	img := image.NewNRGBA(image.Rect(0, 0, size, size))
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
 	k := 64 / float64(size)
-	for py := 0; py < size; py++ {
-		for px := 0; px < size; px++ {
+	offX, offY := float64(w-size)/2, float64(h-size)/2
+	for py := 0; py < h; py++ {
+		for px := 0; px < w; px++ {
 			var sr, sg, sb, n float64
 			for j := 0; j < ss; j++ {
 				for i := 0; i < ss; i++ {
-					ux, uy := (float64(px)+(float64(i)+0.5)/ss)*k, (float64(py)+(float64(j)+0.5)/ss)*k
-					c, ok := shade(32+(ux-32)/scale, 32+(uy-32)/scale, full)
-					if ok {
+					ux, uy := (float64(px)-offX+(float64(i)+0.5)/ss)*k, (float64(py)-offY+(float64(j)+0.5)/ss)*k
+					if c, ok := shade(32+(ux-32)/scale, 32+(uy-32)/scale, full); ok {
 						sr, sg, sb, n = sr+c.r, sg+c.g, sb+c.b, n+1
 					}
 				}
@@ -111,7 +127,7 @@ func main() {
 		size  int
 		full  bool
 		scale float64
-	}{{"icon-180.png", 180, true, 1}, {"icon-192.png", 192, false, 1}, {"icon-512.png", 512, false, 1}, {"icon-mask-512.png", 512, true, 0.78}} {
+	}{{"icon-180.png", 180, true, 1}, {"icon-192.png", 192, false, 1}, {"icon-512.png", 512, false, 1}, {"icon-mask-512.png", 512, true, 0.8}} {
 		f, err := os.Create(filepath.Join(*out, s.name))
 		if err != nil {
 			log.Fatal(err)
@@ -122,4 +138,12 @@ func main() {
 		f.Close()
 		fmt.Println(s.name)
 	}
+	// link preview when a page has no picture of its own
+	f, err := os.Create(filepath.Join(*out, "og.png"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	png.Encode(f, renderWH(1200, 630, 420, true, 1))
+	f.Close()
+	fmt.Println("og.png")
 }

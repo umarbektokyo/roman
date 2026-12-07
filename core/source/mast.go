@@ -1,0 +1,526 @@
+package source
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/umarbektokyo/roman/core/color"
+)
+
+// MAST lists and fetches real Roman WFI level-3 sky-cell coadds from the
+// Mikulski Archive for Space Telescopes. Searching is anonymous; downloading
+// needs a (free) MAST token, even for public data. See docs/DATA_NOTES.md.
+type MAST struct {
+	Root   string       // cache: <Root>/<proposal>.json indexes, <Root>/cells/... pixels
+	Client *http.Client // nil = http.DefaultClient
+	Token  func() string
+	API    string // default https://mast.stsci.edu
+
+	mu     sync.Mutex
+	index  map[string]*mastIndex // by proposal
+	loadMu sync.Mutex            // one download at a time
+}
+
+// mastProgram is one curated commissioning program. Titles say what is in
+// the picture; the official title is kept in the description.
+type mastProgram struct {
+	ID, Proposal, Title, Description string
+}
+
+var mastPrograms = []mastProgram{
+	{"roman-orion", "1083", "Orion Nebula",
+		"The Orion Nebula and the Trapezium cluster, the nearest big star nursery, about 1,350 light-years away. Roman commissioning program 1083 (CAR-916.5)."},
+	{"roman-lmc", "1006", "Large Magellanic Cloud",
+		"A crowded field in the Large Magellanic Cloud, a small galaxy orbiting the Milky Way, used to check WFI photometry and astrometry. Program 1006 (CAR-138), all eight imaging filters."},
+	{"roman-bulge", "1054", "Galactic bulge",
+		"Toward the centre of the Milky Way, where Roman's Galactic Bulge Time Domain Survey will look for planets. Program 1054 (CAR-910, early GBTDS)."},
+	{"roman-m13", "1055", "Hercules globular cluster (M13)",
+		"Around M13, a ball of several hundred thousand old stars about 22,000 light-years away. Program 1055 (CAR-912, a second crowded field)."},
+	{"roman-hltds", "1062", "Deep field, Horologium",
+		"A field far from the Milky Way's plane, full of distant galaxies, observed to try the High Latitude Time Domain Survey strategy. Program 1062 (CAR-915)."},
+	{"roman-pfac", "1084", "Deep field near the north ecliptic pole",
+		"A deep extragalactic field used for the PFAC deep-field checkout. Program 1084 (CAR-917)."},
+	{"roman-gap", "1089", "Southern galaxies field",
+		"Galaxies observed to fill gaps in the commissioning schedule. Program 1089 (CAR-922)."},
+}
+
+const mastCredit = "NASA, STScI. Nancy Grace Roman Space Telescope commissioning data from MAST (public, no proprietary period)."
+
+type mastObs struct {
+	ObsID    string  `json:"obs_id"`
+	Title    string  `json:"obs_title"`
+	Filter   string  `json:"filters"`
+	TMin     float64 `json:"t_min"` // MJD
+	ExpTime  float64 `json:"t_exptime"`
+	SRegion  string  `json:"s_region"`
+	CalLevel int     `json:"calib_level"`
+}
+
+type mastCell struct {
+	ID      string
+	Sky     [][2]float64
+	ByFilt  map[string]mastObs // longest exposure per filter
+	Newest  float64
+	Filters []string // wavelength order
+}
+
+type mastIndex struct {
+	Fetched time.Time
+	Cells   []*mastCell
+	byID    map[string]*mastCell
+	Newest  float64
+}
+
+// cellRE splits a level-3 product name into the sky cell and the filter.
+var cellRE = regexp.MustCompile(`^r\d+_p_v\d+_([0-9]{3}[mp][0-9]{2}x\d+y\d+)_(f\d{3})$`)
+
+func (m *MAST) api() string {
+	if m.API != "" {
+		return strings.TrimRight(m.API, "/")
+	}
+	return "https://mast.stsci.edu"
+}
+
+func (m *MAST) client() *http.Client {
+	if m.Client != nil {
+		return m.Client
+	}
+	return http.DefaultClient
+}
+
+func (m *MAST) program(id string) (mastProgram, bool) {
+	for _, p := range mastPrograms {
+		if p.ID == id {
+			return p, true
+		}
+	}
+	return mastProgram{}, false
+}
+
+// load returns a program's cell index: memory, then disk (if younger than
+// 6 hours), then MAST. A stale disk copy is used if MAST can't be reached.
+func (m *MAST) load(ctx context.Context, proposal string) (*mastIndex, error) {
+	m.mu.Lock()
+	if m.index == nil {
+		m.index = map[string]*mastIndex{}
+	}
+	ix := m.index[proposal]
+	m.mu.Unlock()
+	if ix != nil && time.Since(ix.Fetched) < 6*time.Hour {
+		return ix, nil
+	}
+	path := filepath.Join(m.Root, proposal+".json")
+	raw, err := os.ReadFile(path)
+	fetched := time.Time{}
+	if fi, e := os.Stat(path); e == nil {
+		fetched = fi.ModTime()
+	}
+	if err != nil || time.Since(fetched) > 6*time.Hour {
+		fresh, ferr := m.query(ctx, proposal)
+		if ferr == nil {
+			raw, fetched, err = fresh, time.Now(), nil
+			os.MkdirAll(m.Root, 0o755)
+			writeAtomic(path, fresh)
+		} else if err != nil {
+			return nil, ferr
+		}
+	}
+	ix, err = parseMASTIndex(raw)
+	if err != nil {
+		return nil, err
+	}
+	ix.Fetched = fetched
+	m.mu.Lock()
+	m.index[proposal] = ix
+	m.mu.Unlock()
+	return ix, nil
+}
+
+// query asks MAST's CAOM service for every observation of a proposal.
+func (m *MAST) query(ctx context.Context, proposal string) ([]byte, error) {
+	req := map[string]any{
+		"service": "Mast.Caom.Filtered", "format": "json", "pagesize": 200000,
+		"params": map[string]any{
+			"columns": "obs_id,obs_title,filters,t_min,t_exptime,s_region,calib_level",
+			"filters": []map[string]any{
+				{"paramName": "obs_collection", "values": []string{"ROMAN"}},
+				{"paramName": "proposal_id", "values": []string{proposal}},
+			},
+		},
+	}
+	b, _ := json.Marshal(req)
+	r, err := http.NewRequestWithContext(ctx, "POST", m.api()+"/api/v0/invoke", strings.NewReader("request="+url.QueryEscape(string(b))))
+	if err != nil {
+		return nil, err
+	}
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("User-Agent", "roman-photo/1")
+	resp, err := m.client().Do(r)
+	if err != nil {
+		return nil, fmt.Errorf("MAST search: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 512<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("MAST search: HTTP %d", resp.StatusCode)
+	}
+	return body, nil
+}
+
+func parseMASTIndex(raw []byte) (*mastIndex, error) {
+	var resp struct {
+		Status string    `json:"status"`
+		Data   []mastObs `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, fmt.Errorf("MAST response: %w", err)
+	}
+	if resp.Status != "COMPLETE" {
+		return nil, fmt.Errorf("MAST response status %q", resp.Status)
+	}
+	ix := &mastIndex{byID: map[string]*mastCell{}}
+	for _, o := range resp.Data {
+		if o.CalLevel != 3 {
+			continue
+		}
+		mm := cellRE.FindStringSubmatch(o.ObsID)
+		if mm == nil {
+			continue
+		}
+		c := ix.byID[mm[1]]
+		if c == nil {
+			c = &mastCell{ID: mm[1], ByFilt: map[string]mastObs{}}
+			ix.byID[mm[1]] = c
+			ix.Cells = append(ix.Cells, c)
+		}
+		f := strings.ToUpper(mm[2])
+		if old, ok := c.ByFilt[f]; !ok || o.ExpTime > old.ExpTime {
+			c.ByFilt[f] = o
+		}
+		if c.Sky == nil {
+			c.Sky = parsePolygon(o.SRegion)
+		}
+		c.Newest = math.Max(c.Newest, o.TMin)
+		ix.Newest = math.Max(ix.Newest, o.TMin)
+	}
+	for _, c := range ix.Cells {
+		names := make([]string, 0, len(c.ByFilt))
+		for f := range c.ByFilt {
+			names = append(names, f)
+		}
+		order := color.Order(names)
+		for _, k := range order {
+			c.Filters = append(c.Filters, names[k])
+		}
+	}
+	sort.Slice(ix.Cells, func(i, j int) bool { return ix.Cells[i].ID < ix.Cells[j].ID })
+	return ix, nil
+}
+
+// parsePolygon reads "POLYGON [ICRS] ra dec ra dec ..." into corners.
+func parsePolygon(s string) [][2]float64 {
+	f := strings.Fields(s)
+	var nums []float64
+	for _, t := range f {
+		if v, err := strconv.ParseFloat(t, 64); err == nil {
+			nums = append(nums, v)
+		}
+	}
+	if len(f) == 0 || !strings.EqualFold(f[0], "POLYGON") || len(nums) < 6 || len(nums)%2 != 0 {
+		return nil
+	}
+	out := make([][2]float64, 0, len(nums)/2)
+	for i := 0; i < len(nums); i += 2 {
+		out = append(out, [2]float64{nums[i], nums[i+1]})
+	}
+	return out
+}
+
+// mjdDate formats a modified Julian date as YYYY-MM-DD (UTC).
+func mjdDate(mjd float64) string {
+	if mjd <= 0 {
+		return ""
+	}
+	t := time.Date(1858, 11, 17, 0, 0, 0, 0, time.UTC).Add(time.Duration(mjd * 24 * float64(time.Hour)))
+	return t.Format("2006-01-02")
+}
+
+func (m *MAST) dataset(p mastProgram, ix *mastIndex) Dataset {
+	d := Dataset{ID: p.ID, Title: p.Title, Description: p.Description, Credit: mastCredit, Kind: "roman"}
+	if ix != nil {
+		d.Date = mjdDate(ix.Newest)
+	}
+	return d
+}
+
+func (m *MAST) ListDatasets(ctx context.Context) ([]Dataset, error) {
+	out := make([]Dataset, len(mastPrograms))
+	errs := make([]error, len(mastPrograms))
+	var wg sync.WaitGroup
+	for i, p := range mastPrograms {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ix, err := m.load(ctx, p.Proposal)
+			errs[i] = err
+			out[i] = m.dataset(p, ix)
+		}()
+	}
+	wg.Wait()
+	keep := []Dataset{}
+	for i, d := range out {
+		if errs[i] == nil {
+			keep = append(keep, d)
+		}
+	}
+	if len(keep) == 0 {
+		return keep, errors.Join(errs...)
+	}
+	return keep, nil
+}
+
+// minFilters is how many filters a cell needs to make a color picture.
+const minFilters = 3
+
+func (m *MAST) ListRegions(ctx context.Context, id string) ([]Region, error) {
+	p, ok := m.program(id)
+	if !ok {
+		return nil, ErrNotFound
+	}
+	ix, err := m.load(ctx, p.Proposal)
+	if err != nil {
+		return nil, err
+	}
+	out := []Region{}
+	for _, c := range ix.Cells {
+		if len(c.Filters) < minFilters || c.Sky == nil {
+			continue
+		}
+		out = append(out, Region{ID: c.ID, Name: cellName(c.ID), Filters: c.Filters, Sky: c.Sky,
+			Box: [4]float64{0, 0, 1, 1}, Bytes: int64(len(c.Filters)) * 100 << 20})
+	}
+	return out, nil
+}
+
+// cellName turns "083m06x23y45" into "cell 23·45 (083−06)".
+func cellName(id string) string {
+	i := strings.IndexByte(id, 'x')
+	j := strings.IndexByte(id, 'y')
+	if i < 0 || j < i {
+		return id
+	}
+	return fmt.Sprintf("cell %s·%s", id[i+1:j], id[j+1:])
+}
+
+// ErrNeedToken means downloads need a MAST token and none is set.
+var ErrNeedToken = errors.New("downloading Roman data needs a MAST token (free: https://auth.mast.stsci.edu/token); set MAST_TOKEN")
+
+func (m *MAST) token() string {
+	if m.Token == nil {
+		return ""
+	}
+	return m.Token()
+}
+
+// Fetch loads one sky cell, every filter. The file layout it reads is
+// documented in docs/DATA_NOTES.md from real files.
+func (m *MAST) Fetch(ctx context.Context, id, regionID string, p Progress) (*Frame, error) {
+	if p == nil {
+		p = func(float64, string) {}
+	}
+	prog, ok := m.program(id)
+	if !ok {
+		return nil, ErrNotFound
+	}
+	ix, err := m.load(ctx, prog.Proposal)
+	if err != nil {
+		return nil, err
+	}
+	c := ix.byID[regionID]
+	if c == nil || len(c.Filters) < minFilters {
+		return nil, ErrNotFound
+	}
+	m.loadMu.Lock()
+	defer m.loadMu.Unlock()
+	fr := &Frame{Dataset: m.dataset(prog, ix),
+		Region: Region{ID: c.ID, Name: cellName(c.ID), Filters: c.Filters, Sky: c.Sky, Box: [4]float64{0, 0, 1, 1}}}
+	n := float64(len(c.Filters))
+	for i, f := range c.Filters {
+		lo := float64(i) / n
+		ch, w, err := m.cellPlane(ctx, c.ByFilt[f].ObsID+"_coadd.asdf", func(fr float64, s string) { p(lo+fr/n, s) })
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", f, err)
+		}
+		um, _ := color.Wavelength(f)
+		ch.Filter, ch.WavelengthUM = f, um
+		if fr.W == 0 {
+			fr.W, fr.H, fr.WCS = w.W, w.H, w.WCS
+		} else if w.W != fr.W || w.H != fr.H {
+			return nil, fmt.Errorf("%s is %d×%d, other filters %d×%d", f, w.W, w.H, fr.W, fr.H)
+		}
+		fr.Channels = append(fr.Channels, ch)
+	}
+	fr.Region.Width, fr.Region.Height = fr.W, fr.H
+	fr.Notes = append(fr.Notes, "Level-3 sky-cell coadds from the Roman pipeline (romancal), longest exposure per filter.")
+	p(1, "ready")
+	return fr, nil
+}
+
+// productURL resolves a product name to a short-lived download URL.
+func (m *MAST) productURL(ctx context.Context, name string) (string, error) {
+	tok := m.token()
+	if tok == "" {
+		return "", ErrNeedToken
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", m.api()+"/search/roman/api/v0.1/retrieve_product?product_name="+url.QueryEscape(name), nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "token "+tok)
+	req.Header.Set("User-Agent", "roman-photo/1")
+	cl := *m.client()
+	cl.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := cl.Do(req)
+	if err != nil {
+		return "", err
+	}
+	resp.Body.Close()
+	switch {
+	case resp.StatusCode == 401 || resp.StatusCode == 403:
+		return "", fmt.Errorf("MAST refused the token (HTTP %d); it may have expired", resp.StatusCode)
+	case resp.StatusCode/100 == 3 && resp.Header.Get("Location") != "":
+		return resp.Header.Get("Location"), nil
+	case resp.StatusCode == 200:
+		return req.URL.String(), nil
+	}
+	return "", fmt.Errorf("MAST product %s: HTTP %d", name, resp.StatusCode)
+}
+
+// RemoteFile is an io.ReaderAt over HTTP range requests, with a page cache,
+// that re-resolves its signed URL when it expires.
+type RemoteFile struct {
+	Size    int64
+	resolve func() (string, error)
+	client  *http.Client
+	url     string
+	pages   map[int64][]byte
+	Fetched int64 // bytes downloaded
+	OnRead  func(fetched int64)
+}
+
+const remotePage = 1 << 20
+
+// OpenRemote resolves name and reads its size.
+func (m *MAST) OpenRemote(ctx context.Context, name string) (*RemoteFile, error) {
+	rf := &RemoteFile{client: m.client(), pages: map[int64][]byte{},
+		resolve: func() (string, error) { return m.productURL(ctx, name) }}
+	u, err := rf.resolve()
+	if err != nil {
+		return nil, err
+	}
+	rf.url = u
+	// size from a one-byte range
+	b, total, err := rf.get(0, 0)
+	if err != nil {
+		return nil, err
+	}
+	_ = b
+	rf.Size = total
+	return rf, nil
+}
+
+func (rf *RemoteFile) get(from, to int64) ([]byte, int64, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		req, _ := http.NewRequest("GET", rf.url, nil)
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", from, to))
+		req.Header.Set("User-Agent", "roman-photo/1")
+		resp, err := rf.client.Do(req)
+		if err != nil {
+			return nil, 0, err
+		}
+		if (resp.StatusCode == 403 || resp.StatusCode == 400) && attempt == 0 {
+			resp.Body.Close()
+			if rf.url, err = rf.resolve(); err != nil { // the signed URL expired
+				return nil, 0, err
+			}
+			continue
+		}
+		if resp.StatusCode != 206 {
+			resp.Body.Close()
+			return nil, 0, fmt.Errorf("range read: HTTP %d (want 206)", resp.StatusCode)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			return nil, 0, err
+		}
+		var total int64
+		if cr := resp.Header.Get("Content-Range"); cr != "" {
+			if i := strings.LastIndexByte(cr, '/'); i >= 0 {
+				total, _ = strconv.ParseInt(cr[i+1:], 10, 64)
+			}
+		}
+		rf.Fetched += int64(len(body))
+		if rf.OnRead != nil {
+			rf.OnRead(rf.Fetched)
+		}
+		return body, total, nil
+	}
+	return nil, 0, errors.New("range read failed")
+}
+
+// ReadAt implements io.ReaderAt. Small reads go through 1 MB cached pages;
+// big reads (arrays) are fetched in one range.
+func (rf *RemoteFile) ReadAt(p []byte, off int64) (int, error) {
+	if off >= rf.Size {
+		return 0, io.EOF
+	}
+	end := min(off+int64(len(p)), rf.Size)
+	if end-off > 4*remotePage {
+		b, _, err := rf.get(off, end-1)
+		if err != nil {
+			return 0, err
+		}
+		n := copy(p, b)
+		if n < len(p) {
+			return n, io.EOF
+		}
+		return n, nil
+	}
+	n := 0
+	for pos := off; pos < end; {
+		pg := pos / remotePage * remotePage
+		b, ok := rf.pages[pg]
+		if !ok {
+			var err error
+			if b, _, err = rf.get(pg, min(pg+remotePage, rf.Size)-1); err != nil {
+				return n, err
+			}
+			rf.pages[pg] = b
+		}
+		c := copy(p[n:], b[pos-pg:])
+		n += c
+		pos += int64(c)
+	}
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}

@@ -1,10 +1,27 @@
 /* Design tokens. Use only these; one accent. */
+
+/* Two families, self-hosted (OFL): Inter for everything you read and touch,
+   Instrument Serif for titles only. Inter's Latin subset loads first; the full
+   font (Greek for the math, arrows) only when a page uses those characters. */
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 100 900; font-display: swap;
+  src: url(/fonts/inter-latin.woff2) format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 100 900; font-display: swap;
+  src: url(/fonts/inter-full.woff2) format("woff2");
+  unicode-range: U+0100-0130, U+0132-0151, U+0154-02BA, U+02BD-02C5, U+02C7-02D9, U+02DB, U+02DD-0303, U+0305-0307, U+0309-0328, U+032A-1FFF, U+2070-20AB, U+20AD-2121, U+2123-2211, U+2213-2214, U+2216-FEFE, U+FF00-FFFC; }
+@font-face { font-family: "Inter"; font-style: italic; font-weight: 100 900; font-display: swap;
+  src: url(/fonts/inter-italic.woff2) format("woff2"); }
+@font-face { font-family: "Instrument Serif"; font-style: normal; font-weight: 400; font-display: swap;
+  src: url(/fonts/instrument-serif.woff2) format("woff2"); }
+@font-face { font-family: "Instrument Serif"; font-style: italic; font-weight: 400; font-display: swap;
+  src: url(/fonts/instrument-serif-italic.woff2) format("woff2"); }
+
 :root {
   /* surfaces: the image is the surface; UI floats over it */
   --bg:         #050506;
   --scrim:      rgba(5, 5, 6, 0.78);   /* behind floating text */
   --scrim-soft: rgba(5, 5, 6, 0.45);
-  --sheet:      rgba(8, 8, 10, 0.94);  /* full overlays (data, keys) */
+  --sheet:      rgba(8, 8, 10, 0.97);  /* full overlays (data, keys) */
   --hair:       rgba(255, 255, 255, 0.10);  /* 1px rules, tracks, grids */
   --hair-hi:    rgba(255, 255, 255, 0.22);
 
@@ -13,15 +30,21 @@
   --text-dim:   rgba(236, 237, 239, 0.56);
   --text-faint: rgba(236, 237, 239, 0.30);
 
-  /* the one accent: pale, cool, quiet */
-  --accent:     #a9c4ff;
+  /* the one accent: the gold of the mirror segments in the logo */
+  --accent:     #e3b45a;
+  --accent-ink: #1a1206;               /* text on an accent fill */
+  --accent-soft: rgba(227, 180, 90, 0.14);
 
-  /* status (labels only, never decorative) */
-  --warn:       #e9c46a;
+  /* status (labels and errors only, never decorative) */
+  --warn:       #ff9b7a;
 
-  /* type: one family, two weights, tabular figures. Symbols are the same face in italic. */
-  --font-ui:    "Inter", "InterVariable", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* type: one monospace family, upright only, like an instrument readout */
+  --font-ui:      ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  --font-display: var(--font-ui);
+  --r: 2px;  /* corners: square, with the edge just taken off */
   --fs-xs: 10.5px; --fs-s: 11px; --fs-m: 12px; --fs-l: 14px; --fs-xl: 20px;
+  /* site pages (gallery, home) read at a larger size than the editor */
+  --fs-body: 14px; --fs-title: 24px; --fs-hero: clamp(30px, 5vw, 60px);
   --w-regular: 400;
   --w-medium: 500;
   --tracking: 0;
@@ -35,6 +58,9 @@
   --ease: cubic-bezier(0.2, 0, 0, 1);
   --t-fast: 90ms; --t-med: 180ms; --t-slow: 600ms;
 }
+/* no italics anywhere: variables and labels stay upright */
+i, em, cite, var, address { font-style: normal; }
+
 @media (prefers-reduced-motion: reduce) {
   :root { --t-fast: 0ms; --t-med: 0ms; --t-slow: 0ms; }
 }

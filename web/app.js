@@ -4,6 +4,8 @@ import { Viewer, weights, hueRGB } from './gl.js';
 import { Intro } from './intro.js';
 import * as Plate from './plate.js';
 import { SkyMap } from './skymap.js';
+import { applyBrand } from './brand.js';
+applyBrand();
 
 /** @param {string} s @returns {any} */
 const $ = (s) => document.querySelector(s);
@@ -408,7 +410,9 @@ const aspects = [['none', 0], ['1:1', 1], ['4:5', 4 / 5], ['3:2', 3 / 2], ['16:9
 function setInset() {
   const bare = $('#app').classList.contains('bare');
   // the panel floats over the image on purpose: the picture runs under it
-  viewer.inset = phone() ? [0, 48, 0, 0] : bare ? [0, 0, 0, 0] : [0, 56, 0, 40];
+  // fit the picture into the free area: below the top bar, above the status bar, left of the panel
+  const pw = $('#panel')?.getBoundingClientRect().width || 0;
+  viewer.inset = phone() ? [0, 48, 0, 0] : bare ? [0, 0, 0, 0] : [16, 64, pw + 8, 48];
 }
 setInset();
 
@@ -638,7 +642,7 @@ function drawHist(cv, i) {
   g.strokeStyle = `rgba(${rgb.join(',')},0.9)`;
   g.lineWidth = 1.5;
   g.stroke();
-  g.fillStyle = '#a9c4ff';
+  g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#e3b45a';
   for (const v of [c.b, c.w]) g.fillRect(Math.round(Math.min(Math.max(histX(h, v), 0), 1) * (W - 2)), 0, 2, H);
 }
 
@@ -741,7 +745,7 @@ function load(dataset, region, recipe) {
     es = null;
     $('#loader').hidden = true;
     intro?.abort();
-    if (!info) $('#empty').hidden = false;
+    if (!info) { $('#empty').hidden = false; if ($('#picker').hidden) openPicker(); }
     toast(msg);
   };
   es.addEventListener('fail', (e) => fail('Could not load: ' + JSON.parse(/** @type {MessageEvent} */ (e).data).error));
@@ -751,6 +755,7 @@ function load(dataset, region, recipe) {
 /** @param {any} fi @param {any} recipe */
 function ready(fi, recipe) {
   info = fi;
+  applyBrand(fi.dataset?.telescope || undefined);
   auto = fi.auto;
   params = clone(auto);
   params.sh = params.sh || 0;
@@ -764,11 +769,11 @@ function ready(fi, recipe) {
   $('#btnUndo').hidden = true;
   localStorage.setItem('last', JSON.stringify({ d: fi.dataset.id, g: fi.region.id }));
   $('#loader').hidden = true;
-  $('#title').textContent = `${fi.dataset.title} · ${fi.region.name.toLowerCase()}`;
-  $('#viewTitle').textContent = `${fi.dataset.title} · ${fi.region.name.toLowerCase()}`;
+  $('#title').textContent = `${fi.dataset.title} · ${fi.region.name}`;
+  $('#viewTitle').textContent = `${fi.dataset.title} · ${fi.region.name}`;
   $('#viewCredit').textContent = fi.dataset.synthetic ? (fi.dataset.label || 'synthetic data · not a real observation') : 'credit: ' + fi.dataset.credit;
   $('#synth').hidden = !fi.dataset.synthetic;
-  $('#synth').textContent = fi.dataset.label || 'synthetic data · not a real observation';
+  $('#synth').textContent = fi.dataset.kind === 'simulation' ? 'simulated' : 'synthetic'; $('#synth').title = fi.dataset.label || 'Synthetic data, not a real observation';
   $('#app').classList.toggle('synthetic', !!fi.dataset.synthetic);
   $('#credit').textContent = (fi.dataset.synthetic ? '' : 'credit: ') + fi.dataset.credit;
   setInset();
@@ -821,10 +826,20 @@ async function regionsOf(id) {
 /** @type {any} */ let pickDs = null;
 const sky = new SkyMap($('#skyMap'), {
   onDataset: (id) => { const d = datasets.find((x) => x.id === id); if (d) selectDataset(d); },
-  onRegion: (id) => { selRegion = id; redrawDetail(); },
+  onRegion: (id, add) => { selRegion = add ? joinRegion(selRegion, id) : id; redrawDetail(); },
   onOpen: (id) => { if (pickDs) load(pickDs.id, id); },
 });
 let redrawDetail = () => {};
+const MAX_JOIN = 4; // core/source.MaxCells
+/** Add or remove a region from a joined selection ("a+b"). @param {string|undefined} sel @param {string} id */
+function joinRegion(sel, id) {
+  const ids = (sel && sel !== 'mosaic' ? sel.split('+') : []).filter(Boolean);
+  const i = ids.indexOf(id);
+  if (i >= 0) { if (ids.length > 1) ids.splice(i, 1); }
+  else if (ids.length >= MAX_JOIN) toast(`Up to ${MAX_JOIN} regions can be joined.`);
+  else ids.push(id);
+  return ids.join('+');
+}
 
 async function openPicker() {
   $('#picker').hidden = false;
@@ -838,7 +853,7 @@ async function openPicker() {
   for (const d of datasets) {
     const li = document.createElement('li');
     const b = document.createElement('button');
-    const kind = d.kind === 'simulation' ? 'simulated' : d.synthetic ? 'synthetic' : d.kind === 'image' ? 'press image' : 'asdf';
+    const kind = d.kind === 'roman' ? 'Roman' : d.kind === 'simulation' ? 'simulated' : d.synthetic ? 'synthetic' : d.kind === 'image' ? 'press image' : 'asdf';
     b.innerHTML = `<span class="date">${d.date || '—'}</span><span class="kind ${d.synthetic ? 'synthetic' : ''}">${kind}</span><span class="t">${d.title}</span>`;
     b.onclick = () => selectDataset(d);
     b.dataset.id = d.id;
@@ -869,22 +884,25 @@ async function selectDataset(d, region) {
   if (onSky) fetch(`/api/sky/${encodeURIComponent(d.id)}`).then((r) => r.json()).then((j) => { if (pickDs === d) sky.setCells(j.regions); }).catch(() => {});
   const draw = () => {
     const W = 300, H = 300 * Math.max(0.2, Math.min(1.2, regions[0] ? regions[0].height / regions[0].width : 1));
+    const chosen = new Set(String(selRegion).split('+'));
     const parts = regions.filter((/** @type {any} */ r) => r.id !== 'mosaic');
     const many = parts.length > 24; // a grid of blocks: no labels, list only the chosen one
     const rects = parts.map((/** @type {any} */ r) =>
-      `<rect data-id="${r.id}" class="${r.id === selRegion || selRegion === 'mosaic' ? 'sel' : ''}" x="${r.box[0] * W}" y="${r.box[1] * H}" width="${r.box[2] * W}" height="${r.box[3] * H}"><title>${r.name}</title></rect>
+      `<rect data-id="${r.id}" class="${chosen.has(r.id) || selRegion === 'mosaic' ? 'sel' : ''}" x="${r.box[0] * W}" y="${r.box[1] * H}" width="${r.box[2] * W}" height="${r.box[3] * H}"><title>${r.name}</title></rect>
        ${many ? '' : `<text x="${(r.box[0] + r.box[2] / 2) * W}" y="${(r.box[1] + r.box[3] / 2) * H + 3}" text-anchor="middle">${r.id.replace('WFI', '')}</text>`}`).join('');
-    const listed = many ? regions.filter((/** @type {any} */ r) => r.id === selRegion) : regions;
+    const listed = many ? regions.filter((/** @type {any} */ r) => chosen.has(r.id)) : regions;
+    const n = chosen.size;
     box.innerHTML = `<h3>${d.title}</h3><p>${d.description || ''}</p>
       ${parts.length > 1 && !onSky ? `<svg class="foot-map" viewBox="-2 -2 ${W + 4} ${H + 4}" aria-label="Detector footprint">${rects}</svg>` : ''}
       ${many && !onSky ? '<p class="dim">north up, east left · click a block</p>' : ''}
-      <ol class="regions">${listed.map((/** @type {any} */ r) => `<li data-id="${r.id}" class="${r.id === selRegion ? 'sel' : ''}" tabindex="0">
+      <ol class="regions">${listed.map((/** @type {any} */ r) => `<li data-id="${r.id}" class="${chosen.has(r.id) ? 'sel' : ''}" tabindex="0">
         <span>${r.name.toLowerCase()} <span class="num">${r.filters.join(' ')}</span></span>
-        <span class="num">${r.width}×${r.height} · ${bytes(r.bytes)}</span></li>`).join('')}</ol>
-      <button class="text accent go" id="btnDevelop">${d.ready ? 'develop →' : 'download & develop →'}</button>
+        <span class="num">${r.width ? `${r.width}×${r.height} · ${bytes(r.bytes)}` : ''}</span></li>`).join('')}</ol>
+      ${n > 1 ? `<p class="dim">${n} regions, joined into one picture. Shift-click a region again to drop it.</p>` : ''}
+      <button class="pill go" id="btnDevelop">${n > 1 ? `Develop ${n} regions joined` : d.ready ? 'Develop' : 'Download and develop'}</button>
       <p class="dim" style="margin-top:24px">${d.synthetic ? d.credit : 'credit: ' + d.credit}</p>`;
     box.querySelectorAll('[data-id]').forEach((/** @type {any} */ el) => {
-      el.onclick = () => { selRegion = el.dataset.id; draw(); };
+      el.onclick = (/** @type {MouseEvent} */ e) => { selRegion = e.shiftKey || e.metaKey || e.ctrlKey ? joinRegion(selRegion, el.dataset.id) : el.dataset.id; draw(); };
       el.onkeydown = (/** @type {KeyboardEvent} */ e) => { if (e.key === 'Enter') load(d.id, el.dataset.id); };
     });
     box.querySelector('#btnDevelop').onclick = () => load(d.id, /** @type {string} */ (selRegion));
@@ -912,51 +930,36 @@ function download(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
 
-/** The facts printed on a plate, all from the frame and the recipe. @returns {Promise<Plate.PlateData>} */
-async function plateData() {
-  const [x, y, w, h] = frameRect(params).map(Math.round);
-  const ds = info.dataset;
-  let ra = '', dec = '', fov = '';
-  if (info.wcs) {
-    const p = await fetch(`/api/pixel/${encodeURIComponent(info.key)}?x=${x + (w >> 1)}&y=${y + (h >> 1)}`).then((r) => r.json()).catch(() => null);
-    if (p?.hasWcs) { ra = raFmt(p.raStr); dec = decFmt(p.decStr); }
-    const cd = info.wcs.cd, sc = Math.sqrt(Math.abs(cd[0][0] * cd[1][1] - cd[0][1] * cd[1][0])) * 60; // arcmin per px
-    const am = (/** @type {number} */ n) => (n * sc >= 1 ? (n * sc).toFixed(1) + '′' : (n * sc * 60).toFixed(0) + '″');
-    fov = `${am(w)} × ${am(h)}`;
-  }
-  const st = params.stg;
-  const eqs = [];
-  if (st.bg) eqs.push('sky gradient removed (plane fit)');
-  if (st.dn && params.dn) eqs.push(`denoise where faint   σ ${params.dn.toFixed(2)}`);
-  if (st.sp && params.shp) eqs.push(`sharpen where bright   η ${params.shp.toFixed(2)}`);
-  if (st.sr && params.sr) eqs.push(`stars removed (grey opening)   ρ ${params.sr.toFixed(2)}`);
-  eqs.push(`v = (x − b)/(w − b) · 2^ε   ε ${signed(params.ex)}`);
-  if (params.sky) eqs.push(`sky level   k ${(0.03 * params.sky).toFixed(3)}`);
-  eqs.push(st.co ? 'rgb = Σ W(λ) v, shortest λ = blue' : 'monochrome: rgb = Σ v');
-  if (st.wm && params.tmp) eqs.push(`warmth   τ ${signed(params.tmp)}`);
-  if (st.st) eqs.push(`${params.st} stretch   β ${fmt(params.soft)}${params.pc ? ', color kept' : ''}`);
-  if (st.sa) eqs.push(`chroma   χ ${params.sat.toFixed(2)}`);
-  if (st.sh && params.sh) eqs.push(`shadows   γ ${signed(params.sh)}`);
-  if (st.hl) eqs.push(`highlight knee   κ ${params.hl.toFixed(2)}`);
-  if (st.vg && params.vig) eqs.push(`vignette   ν ${params.vig.toFixed(2)}`);
-  return {
-    title: ds.title, sub: info.region.name, synthetic: !!ds.synthetic,
-    label: ds.label || 'synthetic data · not a real observation', credit: ds.credit, date: ds.date || '',
-    ra, dec, fov, size: `${w} × ${h}`,
-    filters: info.channels.map((/** @type {any} */ c, /** @type {number} */ i) => ({
-      name: c.filter, um: c.wavelengthUm || 0, rgb: params.ch[i].on ? hueRGB(st.co ? params.ch[i].h : -1) : [0.3, 0.3, 0.3] })),
-    recipe: [['stretch', `${params.st} β ${fmt(params.soft)}`], ['exposure', `${signed(params.ex)} stops`]],
-    eqs, url: location.host,
-  };
+/** @type {string|null|undefined} */ let myHandle;
+async function handle() {
+  if (myHandle === undefined) myHandle = (await fetch('/api/me').then((r) => r.json()).catch(() => ({}))).user?.handle || null;
+  return myHandle;
+}
+/** A small server render of the current frame, as pixels. @returns {Promise<ImageData|null>} */
+async function thumbPixels() {
+  const r = await fetch(`/api/export/${encodeURIComponent(info.key)}?bits=8&max=360`, { method: 'POST', body: JSON.stringify(params) }).catch(() => null);
+  if (!r || !r.ok) return null;
+  const bmp = await createImageBitmap(await r.blob()), c = new OffscreenCanvas(bmp.width, bmp.height), g = /** @type {any} */ (c.getContext('2d'));
+  g.drawImage(bmp, 0, 0);
+  return g.getImageData(0, 0, bmp.width, bmp.height);
+}
+/** Everything the gold edge carries: the recipe as a code, the name, the color trace, the scale. @param {ImageData|null} thumb @returns {Promise<Plate.PlateData>} */
+async function plateData(thumb) {
+  const by = await handle();
+  const hues = params.ch.map((/** @type {any} */ c) => (c.on === false ? -1 : params.stg.co ? c.h : -1));
+  const code = await Plate.pack({ v: 1, pipe: 'roman/1', d: info.dataset.id, g: info.region.id, p: params, by: by || undefined, at: new Date().toISOString() });
+  let arcminPx = 0;
+  if (info.wcs) { const cd = info.wcs.cd; arcminPx = 1 / (Math.sqrt(Math.abs(cd[0][0] * cd[1][1] - cd[0][1] * cd[1][0])) * 60); }
+  return { code, name: by || '', hues, trace: thumb ? Plate.trace(thumb, hues, hueRGB) : [], arcminPx };
 }
 
-let plateStyle = localStorage.getItem('plate') || 'night';
+let plateStyle = localStorage.getItem('plate') === 'none' ? 'none' : 'edge';
 async function openExport() {
   if (!info) return;
   closeSheets();
   $('#exportSheet').hidden = false;
   const [, , w, h] = frameRect(params).map(Math.round);
-  $('#exGo').textContent = `export ${w} × ${h} →`;
+  $('#exGo').textContent = `Download ${w} × ${h}`;
   const box = $('#plates');
   box.textContent = '';
   /** @type {HTMLCanvasElement[]} */ const cvs = [];
@@ -973,19 +976,17 @@ async function openExport() {
     box.append(b);
   }
   markPlate();
-  // previews: a small server render of this exact frame, then each plate drawn around it
-  const [d, thumb] = await Promise.all([plateData(), (async () => {
-    const r = await fetch(`/api/export/${encodeURIComponent(info.key)}?bits=8&max=360`, { method: 'POST', body: JSON.stringify(params) });
-    return r.ok ? createImageBitmap(await r.blob()) : null;
-  })()]);
+  const thumb = await thumbPixels();
+  const d = await plateData(thumb);
   Plate.STYLES.forEach((st, i) => {
-    const L = Plate.layout(st.id, w, h), k = Math.min(360 / L.W, 220 / L.H), cv = cvs[i];
+    const L = Plate.layout(st.id, w, h, d), k = Math.min(360 / L.W, 220 / L.H), cv = cvs[i];
     cv.width = Math.round(L.W * k);
     cv.height = Math.round(L.H * k);
     const g = /** @type {CanvasRenderingContext2D} */ (cv.getContext('2d'));
     g.scale(k, k);
+    g.imageSmoothingEnabled = false;
     Plate.draw(g, st.id, L, w, h, d);
-    if (thumb) g.drawImage(thumb, L.x, L.y, w, h);
+    if (thumb) { const t = new OffscreenCanvas(thumb.width, thumb.height); /** @type {any} */ (t.getContext('2d')).putImageData(thumb, 0, 0); g.drawImage(t, 0, 0, w, h); }
   });
 }
 function markPlate() { $$('#plates button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.s === plateStyle))); }
@@ -995,23 +996,22 @@ async function doExport(bits = 16) {
   const [, , w, h] = frameRect(params).map(Math.round);
   const style = plateStyle;
   closeSheets();
-  toast(`rendering ${w} × ${h} at ${bits}-bit …`);
+  toast(`Rendering ${w} × ${h} at ${bits}-bit…`);
   const t0 = performance.now();
   let url = `/api/export/${encodeURIComponent(info.key)}?bits=${bits}`, body = JSON.stringify(params);
   if (style !== 'none') try {
-    const L = Plate.layout(style, w, h);
+    const d = await plateData(await thumbPixels());
+    const L = Plate.layout(style, w, h, d);
     const cv = new OffscreenCanvas(L.W, L.H);
     const g = /** @type {any} */ (cv.getContext('2d'));
     if (!g) { toast('This browser cannot draw a plate that large; try image only.'); return; }
-    Plate.draw(g, style, L, w, h, await plateData());
-    g.fillStyle = '#000';
-    g.fillRect(L.x, L.y, w, h); // the hole the server fills with the untouched pixels
+    Plate.draw(g, style, L, w, h, d);
     const png = await cv.convertToBlob({ type: 'image/png' });
     const b64 = await new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]); fr.readAsDataURL(png); });
     url += '&plate=1';
-    body = `{"params":${body},"plate":"${b64}","x":${L.x},"y":${L.y},"style":"${style}"}`;
+    body = `{"params":${body},"plate":"${b64}","x":0,"y":0,"style":"${style}"}`;
   } catch {
-    toast('This browser could not draw a plate that large. Try "image only".');
+    toast('This browser could not draw a plate that large. Try "Image only".');
     return;
   }
   const r = await fetch(url, { method: 'POST', body, headers: { 'Content-Type': 'application/json' } }).catch(() => null);
@@ -1020,8 +1020,29 @@ async function doExport(bits = 16) {
   let name = (r.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/)?.[1] || 'roman.png';
   if (style !== 'none') name = name.replace('.png', `_${style}.png`);
   download(blob, name);
-  toast(`saved ${name} · ${bytes(blob.size)} · ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+  toast(`Saved ${name} · ${bytes(blob.size)} · ${((performance.now() - t0) / 1000).toFixed(1)} s`);
 }
+
+// drop a picture with a gold edge on the editor to open its recipe
+/** @param {File} f */
+async function openFromPicture(f) {
+  try {
+    const bmp = await createImageBitmap(f), c = new OffscreenCanvas(bmp.width, bmp.height), g = /** @type {any} */ (c.getContext('2d'));
+    g.drawImage(bmp, 0, 0);
+    const got = await Plate.read(g.getImageData(0, 0, bmp.width, bmp.height));
+    if (!got?.d || !got?.g) { toast('No Roman recipe found in this picture. It needs the gold edge, at its original size.'); return; }
+    remixOf = null;
+    load(got.d, got.g, got.p);
+    toast(got.by ? `Opened @${got.by}'s recipe. Make it yours.` : 'Opened the recipe from this picture.');
+  } catch { toast('Could not read this picture.'); }
+}
+addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); });
+addEventListener('drop', (e) => {
+  const f = e.dataTransfer?.files?.[0];
+  if (!f || !f.type.startsWith('image/')) return;
+  e.preventDefault();
+  openFromPicture(f);
+});
 $('#btnExport').onclick = () => ($('#exportSheet').hidden ? openExport() : closeSheets());
 $('#exGo').onclick = () => doExport();
 
@@ -1097,7 +1118,6 @@ function setViewing(on) {
   if (!on && location.hash.includes('view=1')) writeHash();
 }
 $('#btnEdit').onclick = () => setViewing(false);
-$('#btnShare').onclick = share;
 $('#btnUndo').onclick = () => undoRedo(-1);
 $('#zoomPct').onclick = () => viewer.fit();
 
@@ -1260,14 +1280,14 @@ function startIntro(replay) {
 setMode(mode);
 const fromHash = readHash();
 const last = (() => { try { return JSON.parse(localStorage.getItem('last') || 'null'); } catch { return null; } })();
-if (!fromHash && !localStorage.getItem('introSeen') && !reduceMotion) startIntro();
+if (!fromHash && last && !localStorage.getItem('introSeen') && !reduceMotion) startIntro();
 if (fromHash) {
   remixOf = fromHash.remix && /^[a-z2-9]{12}$/.test(fromHash.remix) ? fromHash.remix : null;
   if (fromHash.view) setViewing(true);
   load(fromHash.d, fromHash.g, fromHash.recipe);
 }
 else if (last) load(last.d, last.g);
-else load('synth-nebula', 'mosaic');
+else { $('#empty').hidden = false; openPicker(); } // nothing to open: go straight to the sky
 addEventListener('hashchange', () => {
   const h = readHash();
   if (h && info && (h.d !== info.dataset.id || h.g !== info.region.id)) load(h.d, h.g, h.recipe);

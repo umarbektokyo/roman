@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Export plate · gold code with the text inside</title>
+<style>
+  @font-face { font-family: "Inter"; src: url("../../web/fonts/inter-latin.woff2") format("woff2"); font-weight: 100 900; }
+  @font-face { font-family: "Instrument Serif"; src: url("../../web/fonts/instrument-serif.woff2") format("woff2"); }
+  body { margin: 0; background: #111113; color: #e6e6e6; font: 15px/1.5 Inter, system-ui, sans-serif; padding: 32px; }
+  h1 { font: 400 40px/1.1 "Instrument Serif", serif; margin: 0 0 6px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(440px, 1fr)); gap: 40px; margin-top: 28px; }
+  figure { margin: 0; }
+  canvas.plate { width: 100%; height: auto; display: block; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+  figcaption { margin-top: 12px; color: #9a9aa0; max-width: 70ch; }
+  figcaption b { color: #e6e6e6; font-weight: 500; }
+  .ok { color: #8fd18f; } .bad { color: #ff9b7a; }
+  .dim { color: #9a9aa0; max-width: 96ch; }
+  .zoom { display: flex; gap: 12px; margin-top: 16px; align-items: flex-start; }
+</style>
+</head>
+<body>
+<h1>Gold code, signed with the username</h1>
+<p class="dim">The text now lives in the code. It is set in a 5×7 pixel font whose pixels are the code's own cells, knocked out of short gold bars between runs of data. The lane's two edge columns are a clock: in data rows exactly one of them is lit, in text rows both are, so a decoder knows which rows to skip. Every version below is read back from its own pixels, as PNG and as JPEG at quality 85, and compared with the original recipe. Close-ups (3×) show the top and bottom of each edge.</p>
+<div class="grid" id="grid"></div>
+<script type="module">
+const RECIPE = {
+  v: 1, pipe: 'roman/2026-12-07',
+  // obs: the visit of each filter's coadd; the full MAST name is r0<prog>_p_v<visit>_<cell>_<filter>
+  src: { ds: 'roman-pfac', prog: 1084, cell: '270p72x66y33', obs: {
+    F087: '08001001001001', F106: '06001001001001', F129: '10001001001001', F158: '02002001001001', F184: '02001001001001' } },
+  crop: { a: '1:1', x: 0.0625, y: 0.03125, w: 0.875, h: 0.875, z: 1.18 },
+  p: { ch: [{ f: 'F087', b: -4.871, w: 188.42, h: 250, on: true }, { f: 'F106', b: -5.0027, w: 201.86, h: 235, on: true },
+      { f: 'F129', b: -6.6723, w: 260.18, h: 176.25, on: true }, { f: 'F158', b: -8.5661, w: 310.19, h: 117.5, on: true },
+      { f: 'F184', b: -5.3792, w: 223.5, h: 58.75, on: true }],
+    mood: 'natural', st: 'asinh', soft: 0.14337, pc: true, ex: 0, hl: 0.35, sat: 1.15, dn: 0.25, sh: 0, vig: 0, sr: 0, shp: 0, tmp: 0, sky: 0, shift: 0,
+    stg: { bg: true, dn: true, st: true, hl: true, co: true, sa: true, sh: true, vg: true, sr: true, sp: true, wm: true } },
+  by: 'tester', at: '2026-12-07T09:41:00Z', id: '2pgacbnuie5i',
+};
+
+// ---- packing: "RM1", length, deflate-raw, crc32 ------------------------------------------------
+const MAGIC = [0x52, 0x4d, 0x31];
+const crcT = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+const crc32 = (b) => { let c = 0xffffffff; for (const x of b) c = crcT[(c ^ x) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+const pipe = async (b, s) => new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(s)).arrayBuffer());
+async function pack(o) {
+  const raw = new TextEncoder().encode(JSON.stringify(o)), z = await pipe(raw, new CompressionStream('deflate-raw'));
+  const out = new Uint8Array(9 + z.length), dv = new DataView(out.buffer);
+  out.set(MAGIC); dv.setUint16(3, z.length); out.set(z, 5); dv.setUint32(5 + z.length, crc32(z)); return out;
+}
+async function unpack(b) {
+  if (MAGIC.some((m, i) => b[i] !== m)) throw new Error('no header');
+  const dv = new DataView(b.buffer), n = dv.getUint16(3);
+  if (5 + n + 4 > b.length) throw new Error('lane too short for the stored length');
+  const z = b.slice(5, 5 + n);
+  if (crc32(z) !== dv.getUint32(5 + n)) throw new Error('checksum mismatch');
+  return JSON.parse(new TextDecoder().decode(await pipe(z, new DecompressionStream('deflate-raw'))));
+}
+
+
+// ---- 5x7 bitmap font: one glyph pixel = one cell of the code ------------------------------------
+const GLYPHS = {
+  A: '.###.#...##...#######...##...##...#', B: '####.#...##...#####.#...##...#####.', C: '.###.#...##....#....#....#...#.###.',
+  D: '####.#...##...##...##...##...#####.', E: '######....#....####.#....#....#####', F: '######....#....####.#....#....#....',
+  G: '.###.#...##....#.####...##...#.####', H: '#...##...##...#######...##...##...#', I: '.###...#....#....#....#....#...###.',
+  J: '..###...#....#....#....#.#..#..##..', K: '#...##..#.#.#..##...#.#..#..#.#...#', L: '#....#....#....#....#....#....#####',
+  M: '#...###.###.#.##.#.##...##...##...#', N: '#...##...###..##.#.##..###...##...#', O: '.###.#...##...##...##...##...#.###.',
+  P: '####.#...##...#####.#....#....#....', Q: '.###.#...##...##...##.#.##..#..##.#', R: '####.#...##...#####.#.#..#..#.#...#',
+  S: '.#####....#.....###.....#....#####.', T: '#####..#....#....#....#....#....#..', U: '#...##...##...##...##...##...#.###.',
+  V: '#...##...##...##...##...#.#.#...#..', W: '#...##...##...##.#.##.#.##.#.#.#.#.', X: '#...##...#.#.#...#...#.#.#...##...#',
+  Y: '#...##...#.#.#...#....#....#....#..', Z: '#####....#...#...#...#...#....#####',
+  0: '.###.#...##..###.#.###..##...#.###.', 1: '..#...##....#....#....#....#...###.', 2: '.###.#...#....#...#...#...#...#####',
+  3: '####.....#....#.###.....#....#####.', 4: '...#...##..#.#.#..#.#####...#....#.', 5: '######....####.....#....##...#.###.',
+  6: '.###.#....#....####.#...##...#.###.', 7: '#####....#...#...#...#....#....#...', 8: '.###.#...##...#.###.#...##...#.###.',
+  9: '.###.#...##...#.####....#....#.###.', '-': '...............#####...............', '+': '.......#....#..#####..#....#.......',
+  '@': '.###.#...##.####.#.##.####.....####', '·': '.................#.................', '.': '................................#..',
+  ':': '.......#..............#............', ' ': '...................................',
+};
+const SMALL = {
+  'A': '.#.#.#####.##.#',
+  'B': '##.#.###.#.###.',
+  'C': '.###..#..#...##',
+  'D': '##.#.##.##.###.',
+  'E': '####..##.#..###',
+  'F': '####..##.#..#..',
+  'G': '.###..#.##.#.##',
+  'H': '#.##.#####.##.#',
+  'I': '###.#..#..#.###',
+  'J': '..#..#..##.#.#.',
+  'K': '#.##.###.#.##.#',
+  'L': '#..#..#..#..###',
+  'M': '#.########.##.#',
+  'N': '##.#.##.##.##.#',
+  'O': '.#.#.##.##.#.#.',
+  'P': '##.#.###.#..#..',
+  'Q': '.#.#.##.###..##',
+  'R': '##.#.###.#.##.#',
+  'S': '.###...#...###.',
+  'T': '###.#..#..#..#.',
+  'U': '#.##.##.##.####',
+  'V': '#.##.##.##.#.#.',
+  'W': '#.##.########.#',
+  'X': '#.##.#.#.#.##.#',
+  'Y': '#.##.#.#..#..#.',
+  'Z': '###..#.#.#..###',
+  '0': '####.##.##.####',
+  '1': '.#.##..#..#.###',
+  '2': '##...#.#.#..###',
+  '3': '##...#.#...###.',
+  '4': '#.##.####..#..#',
+  '5': '####..##...###.',
+  '6': '.###..####.####',
+  '7': '###..#.#..#..#.',
+  '8': '####.#####.####',
+  '9': '####.####..###.',
+  '@': '.###.#####...##',
+  '_': '............###',
+  '-': '......###......',
+  ' ': '...............'
+};
+const FONTS = { big: { w: 5, h: 7, g: GLYPHS }, small: { w: 3, h: 5, g: SMALL } };
+/** cells of a string, read bottom to top: [{along, across}] for each lit glyph pixel, times scale */
+function glyphCells(text, scale, font = FONTS.big) {
+  const out = [], { w, h } = font, adv = w + 1;
+  [...text.toUpperCase()].forEach((ch, n) => {
+    const g = (font.g[ch] || font.g[' ']).padEnd(w * h, '.').slice(0, w * h);
+    for (let gy = 0; gy < h; gy++) for (let gx = 0; gx < w; gx++) if (g[gy * w + gx] === '#')
+      for (let a = 0; a < scale; a++) for (let b = 0; b < scale; b++) out.push({ along: (n * adv + gx) * scale + a, across: gy * scale + b });
+  });
+  return { cells: out, length: (text.length * adv - 1) * scale, height: h * scale };
+}
+
+// ---- drawing -----------------------------------------------------------------------------------
+const MONO = 'ui-monospace, "SF Mono", Menlo, monospace';
+const GOLD = '#e3b45a', INK = '#060607', OFF = '#0d0d0f', PAD = 12;
+const HUE = (i) => 250 - (i / 6) * 250;
+function canvas(w, h) { const c = document.createElement('canvas'); c.width = Math.round(w); c.height = Math.round(h); return c; }
+function levels(px, w, h, n) {
+  const out = [];
+  for (let s = 0; s < n; s++) {
+    const y0 = Math.floor(s * h / n), y1 = Math.max(y0 + 1, Math.floor((s + 1) * h / n)), a = [0, 0, 0];
+    for (let y = y0; y < y1; y++) for (let x = 0; x < w; x += 3) { const k = (y * w + x) * 4; a[0] += px[k]; a[1] += px[k + 1]; a[2] += px[k + 2]; }
+    const m = a.map((v) => v / ((y1 - y0) * w / 3));
+    out.push([m[2], (m[2] + m[1]) / 2, m[1] * .9 + m[2] * .1, m[1], (m[1] + m[0]) / 2, m[0] * .9 + m[1] * .1, m[0]]);
+  }
+  const f = out.flat(), mx = Math.max(...f), mn = Math.min(...f);
+  return out.map((r) => r.map((v) => (v - mn) / (mx - mn || 1)));
+}
+function scale(g, x, ih, lv) {
+  const h = ih / lv.length;
+  lv.forEach((r, s) => r.forEach((v, i) => { if (v < 0.08) return; g.fillStyle = `hsl(${HUE(i)} 72% ${10 + v * 48}%)`; g.fillRect(x + 4 + i * 2, s * h, 1, Math.ceil(h)); }));
+  g.fillStyle = GOLD; g.fillRect(x, PAD, 1.5, ih - 2 * PAD);
+  const per = ih / 4.6 / 2;
+  for (let k = 0; ih - PAD - k * per >= PAD; k++) { const L = k % 2 ? 4 : 8; g.fillRect(x - L, ih - PAD - k * per, L, 1.5); }
+}
+
+/**
+ * Lane: cols cells across, cell px. Columns 0 and cols-1 are the clock. Bands = [{text, at}] where at is
+ * 'bottom' | 'top' | 'mid' (or a fraction). Text rows: all cells gold, text knocked out in black.
+ */
+function lane(g, x, ih, bytes, spec) {
+  const { cols, cell, bands } = spec;
+  const rows = Math.floor((ih - 2 * PAD) / cell), y0 = PAD + Math.floor((ih - 2 * PAD - rows * cell) / 2);
+  const scale = spec.scale || 1;
+  const kind = new Array(rows).fill('d'), places = [];
+  for (const b of bands) {
+    const len = glyphCells(b.text, scale, FONTS[spec.font || 'big']).length + 4 * scale;
+    const start = b.at === 'bottom' ? rows - len : b.at === 'top' ? 0 : Math.round(b.at * rows - len / 2);
+    for (let r = start; r < start + len; r++) kind[r] = 't';
+    places.push({ text: b.text, start, len });
+  }
+  const dataRows = kind.filter((k) => k === 'd').length, cap = dataRows * (cols - 2);
+  const bits = []; for (const b of bytes) for (let k = 7; k >= 0; k--) bits.push((b >> k) & 1);
+  const fits = bits.length <= cap;
+  let st = 0x9e3779b9; // xorshift filler, so unused space looks like the rest of the code
+  for (let k = bits.length; k < cap; k++) { st ^= st << 13; st ^= st >>> 17; st ^= st << 5; bits.push((st >>> 7) & 1); }
+  // letter cells and their one-cell gold outline, as a map of row,col -> 'ink' | 'halo'
+  const mark = new Map();
+  for (const p of places) {
+    const { cells, length, height } = glyphCells(p.text, scale, FONTS[spec.font || 'big']), c0 = Math.floor((cols - height) / 2);
+    const rEnd = p.start + p.len - 1 - Math.floor((p.len - length) / 2);
+    const ink = cells.map(({ along, across }) => [rEnd - along, c0 + across]);
+    for (const [r, c] of ink) mark.set(r * cols + c, 'ink');
+    // rings in passes, so an inner ring always wins: gold outline, then (ring: 2) a dark ring outside it
+    const rings = spec.blend ? [GOLD, OFF].slice(0, spec.ring || 1) : [];
+    rings.forEach((col, i) => {
+      const add = [];
+      for (const [r, c] of ink) for (let dr = -(i + 1); dr <= i + 1; dr++) for (let dc = -(i + 1); dc <= i + 1; dc++) {
+        const rr = r + dr, cc = c + dc, k = rr * cols + cc;
+        if (cc > 0 && cc < cols - 1 && !mark.has(k)) add.push(k);
+      }
+      for (const k of add) if (!mark.has(k)) mark.set(k, col === GOLD ? 'halo' : 'ring');
+    });
+  }
+  let bi = 0, dr = 0, ns = 0x2545f491;
+  const noise = () => { ns ^= ns << 13; ns ^= ns >>> 17; ns ^= ns << 5; return (ns >>> 9) & 1; };
+  for (let r = 0; r < rows; r++) {
+    const y = y0 + r * cell, text = kind[r] === 't';
+    if (text && !spec.blend) { g.fillStyle = GOLD; g.fillRect(x, y, cols * cell, cell); }
+    else {
+      // data rows: exactly one clock column lit. text rows: both the same (decoder skips them)
+      const ph = text ? r % 2 : dr++ % 2;
+      for (let c = 0; c < cols; c++) {
+        const on = c === 0 ? ph : c === cols - 1 ? (text ? ph : 1 - ph) : text ? noise() : bits[bi++];
+        g.fillStyle = on ? GOLD : OFF; g.fillRect(x + c * cell, y, cell, cell);
+      }
+    }
+    for (let c = 0; c < cols; c++) {
+      const m = mark.get(r * cols + c);
+      if (m) { g.fillStyle = m === 'ink' ? (spec.blend ? OFF : INK) : m === 'ring' ? OFF : GOLD; g.fillRect(x + c * cell, y, cell, cell); }
+    }
+  }
+  return { rows, y0, cap, used: bytes.length * 8, fits };
+}
+function readLane(px, W, x, ih, { cols, cell }) {
+  const rows = Math.floor((ih - 2 * PAD) / cell), y0 = PAD + Math.floor((ih - 2 * PAD - rows * cell) / 2), bits = [];
+  const on = (c, r) => { const X = Math.round(x + c * cell + cell / 2 - 0.5), Y = Math.round(y0 + r * cell + cell / 2 - 0.5), k = (Y * W + X) * 4; return px[k] + px[k + 1] + px[k + 2] > 3 * 70 ? 1 : 0; };
+  for (let r = 0; r < rows; r++) {
+    if (on(0, r) === on(cols - 1, r)) continue; // text row: both clock columns alike
+    for (let c = 1; c < cols - 1; c++) bits.push(on(c, r));
+  }
+  const out = new Uint8Array(bits.length >> 3);
+  for (let i = 0; i < out.length; i++) for (let k = 0; k < 8; k++) out[i] = (out[i] << 1) | bits[i * 8 + k];
+  return out;
+}
+
+function plate(img, lv, bytes, spec) {
+  const iw = 1600, ih = Math.round(iw * img.height / img.width), gap = 6, lw = spec.cols * spec.cell, S = gap + lw + 10 + (spec.rule ? 20 : 4);
+  const c = canvas(iw + S, ih), g = c.getContext('2d');
+  g.fillStyle = INK; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, iw, ih);
+  const info = lane(g, iw + gap, ih, bytes, spec);
+  if (spec.rule) scale(g, iw + gap + lw + 12, ih, lv);
+  return { c, lx: iw + gap, ih, S, info };
+}
+async function roundTrip(cv, lx, ih, spec, type, q) {
+  const blob = await new Promise((r) => cv.toBlob(r, type, q)), bmp = await createImageBitmap(blob);
+  const t = canvas(bmp.width, bmp.height).getContext('2d'); t.drawImage(bmp, 0, 0);
+  try { const got = await unpack(readLane(t.getImageData(0, 0, bmp.width, bmp.height).data, bmp.width, lx, ih, spec)); return { ok: JSON.stringify(got) === JSON.stringify(RECIPE) }; }
+  catch (e) { return { ok: false, err: e.message }; }
+}
+
+await document.fonts.ready;
+const img = new Image(); img.src = 'sample.jpg'; await img.decode();
+const t0 = canvas(img.width, img.height).getContext('2d'); t0.drawImage(img, 0, 0);
+const lv = levels(t0.getImageData(0, 0, img.width, img.height).data, img.width, img.height, 160);
+const bytes = await pack(RECIPE);
+
+const variants = [
+  ['4 · As before', 'The small font in a solid gold bar, for comparison.',
+    { cols: 16, cell: 3, font: 'small', rule: true, bands: [{ text: '@TESTER', at: 'bottom' }] }],
+  ['4b · Woven in', 'No bar: letters with a one-cell gold outline, the code running right up to them. Blends best, reads least.',
+    { cols: 16, cell: 3, font: 'small', blend: true, rule: true, bands: [{ text: '@TESTER', at: 'bottom' }] }],
+  ['4c · Woven in, boxed', 'A dark ring outside the gold outline: a small box that follows the letters, so they read clearly but the code still surrounds them.',
+    { cols: 16, cell: 3, font: 'small', blend: true, ring: 2, rule: true, bands: [{ text: '@TESTER', at: 'bottom' }] }],
+  ['4d · Boxed, no @', 'The same, just the name: in this tiny font the @ reads like an e.',
+    { cols: 16, cell: 3, font: 'small', blend: true, ring: 2, rule: true, bands: [{ text: 'TESTER', at: 'bottom' }] }],
+];
+for (const [name, why, spec] of variants) {
+  const { c, lx, ih, S, info } = plate(img, lv, bytes, spec);
+  c.className = 'plate';
+  const png = await roundTrip(c, lx, ih, spec, 'image/png'), jpg = await roundTrip(c, lx, ih, spec, 'image/jpeg', 0.85);
+  const mark = (r) => r.ok ? '<span class="ok">matches exactly</span>' : `<span class="bad">failed (${r.err || 'differs'})</span>`;
+  const f = document.createElement('figure'); f.append(c);
+  const cap = document.createElement('figcaption');
+  cap.innerHTML = `<b>${name}</b> · strip ${S} px · cells ${spec.cell} px<br>${why}<br>
+    ${bytes.length} bytes = ${info.used} bits in a lane holding ${info.cap} (${Math.round(info.used / info.cap * 100)}% full)${info.fits ? '' : ' <span class="bad">does not fit</span>'}.
+    Read back from PNG: ${mark(png)}; from JPEG 85: ${mark(jpg)}.`;
+  f.append(cap);
+  const z = canvas(S * 3 * 2 + 12, 420), zg = z.getContext('2d'); zg.imageSmoothingEnabled = false; zg.fillStyle = '#111113'; zg.fillRect(0, 0, z.width, z.height);
+  zg.drawImage(c, 1600, 0, S, 140, 0, 0, S * 3, 420); zg.drawImage(c, 1600, ih - 140, S, 140, S * 3 + 12, 0, S * 3, 420);
+  const zw = document.createElement('div'); zw.className = 'zoom'; zw.append(z); f.append(zw);
+  document.getElementById('grid').append(f);
+}
+</script>
+</body>
+</html>

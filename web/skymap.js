@@ -64,7 +64,7 @@ function decLabel(dec, step) {
 export class SkyMap {
   /**
    * @param {HTMLElement} box
-   * @param {{onDataset:(id:string)=>void, onRegion:(id:string)=>void, onOpen:(id:string)=>void}} cb
+   * @param {{onDataset:(id:string)=>void, onRegion:(id:string, add:boolean)=>void, onOpen:(id:string)=>void}} cb
    */
   constructor(box, cb) {
     this.box = box;
@@ -100,7 +100,8 @@ export class SkyMap {
   /** @param {string|null} sel */
   select(sel) {
     this.sel = sel;
-    this.svg.querySelectorAll('[data-r]').forEach((el) => el.classList.toggle('sel', /** @type {any} */ (el).dataset.r === sel || sel === 'mosaic'));
+    const set = new Set((sel || '').split('+'));
+    this.svg.querySelectorAll('[data-r]').forEach((el) => el.classList.toggle('sel', set.has(/** @type {any} */ (el).dataset.r) || sel === 'mosaic'));
   }
 
   #whole() {
@@ -207,11 +208,11 @@ export class SkyMap {
     this.svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
     this.svg.innerHTML = g;
     const posts = Object.values(this.cells).reduce((a, c) => a + c.n, 0);
-    this.note.textContent = `${d.title} · ${regs.length} region${regs.length === 1 ? '' : 's'} · ${posts} picture${posts === 1 ? '' : 's'} · north up, east left`;
+    this.note.textContent = `${d.title} · ${regs.length} region${regs.length === 1 ? '' : 's'} · ${posts} picture${posts === 1 ? '' : 's'} · north up, east left${regs.length > 1 ? ' · shift-click to join up to 4' : ''}`;
     this.select(this.sel);
     this.svg.querySelectorAll('.reg').forEach((el) => {
       const id = /** @type {any} */ (el).dataset.r;
-      el.addEventListener('click', () => this.cb.onRegion(id));
+      el.addEventListener('click', (e) => this.cb.onRegion(id, e.shiftKey || e.metaKey || e.ctrlKey));
       el.addEventListener('dblclick', () => this.cb.onOpen(id));
       el.addEventListener('keydown', (e) => { if (/** @type {KeyboardEvent} */ (e).key === 'Enter') this.cb.onOpen(id); });
       el.addEventListener('pointerenter', (e) => this.#hover(id, /** @type {PointerEvent} */ (e), regs));

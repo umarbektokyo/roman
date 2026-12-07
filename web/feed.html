@@ -5,37 +5,39 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#050506">
 <!--og-->
-<title>Roman · gallery</title>
+<title>Roman · develop the telescope's first pictures</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/icon-180.png">
 <link rel="manifest" href="/manifest.webmanifest">
+<link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/instrument-serif.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/tokens.css">
 <link rel="stylesheet" href="/feed.css">
 </head>
 <body>
-<header class="bar">
-  <a class="word" href="/feed"><img src="/icon.svg" alt="" width="18" height="18">roman</a>
-  <nav class="tabs" id="tabs">
-    <a href="/feed" data-sort="new">new</a>
-    <a href="/feed?sort=top" data-sort="top">top</a>
+<header class="bar" id="bar">
+  <a class="brand" href="/" aria-label="Roman, home"><img src="/icon.svg" alt="" width="26" height="26"><span>Roman</span></a>
+  <nav class="nav" aria-label="Sections">
+    <a href="/top" data-nav="top">Gallery</a>
+    <a href="/develop" data-nav="develop">Develop</a>
   </nav>
   <span class="spacer"></span>
-  <a class="text" href="/" title="Open the editor (D)">develop</a>
-  <a class="text accent" id="who" href="/login">log in</a>
+  <span id="who" class="who"></span>
 </header>
 <main id="view" aria-live="polite"></main>
 <footer class="foot">
-  <span>Images rendered from public data. Synthetic and simulated data are always labeled.</span>
-  <button class="text" id="btnKeys" title="Shortcuts (?)">?</button>
+  <p>Pictures are made from public data of NASA's Nancy Grace Roman Space Telescope, from the Mikulski Archive for Space Telescopes (MAST). Data: NASA, STScI.</p>
+  <p class="faint">An independent project, not affiliated with NASA or STScI. <a href="https://github.com/umarbektokyo/roman">Source code</a> · <button class="link" id="btnKeys" title="Shortcuts (?)">Keyboard shortcuts</button></p>
 </footer>
-<div id="keys" class="sheet narrow" hidden role="dialog" aria-label="Shortcuts">
-  <div class="sheet-head"><h2>keys</h2><button class="text" data-close>close · esc</button></div>
-  <dl class="kv keys">
-    <dt>J · K</dt><dd>next · previous post</dd>
-    <dt>L</dt><dd>like</dd>
-    <dt>E</dt><dd>open in editor (remix)</dd>
-    <dt>D</dt><dd>develop your own</dd>
-    <dt>Esc</dt><dd>back to the gallery</dd>
+<div id="keys" class="sheet" hidden role="dialog" aria-label="Keyboard shortcuts">
+  <div class="sheet-head"><h2>Keyboard shortcuts</h2><button class="link" data-close>Close · Esc</button></div>
+  <dl class="keys">
+    <dt>J · K</dt><dd>Next · previous picture</dd>
+    <dt>L</dt><dd>Like</dd>
+    <dt>R</dt><dd>Remix in the editor</dd>
+    <dt>D</dt><dd>Develop your own</dd>
+    <dt>G</dt><dd>Gallery</dd>
+    <dt>Esc</dt><dd>Back</dd>
   </dl>
 </div>
 <div id="toast" role="status" aria-live="polite"></div>

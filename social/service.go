@@ -51,18 +51,19 @@ type Config struct {
 
 // Service holds the store and limits.
 type Service struct {
-	cfg       Config
-	st        *store
-	key       []byte
-	loginFail *limiter // per handle: 5 wrong passwords / 15 min
-	ipFail    *limiter // per IP: 30 wrong passwords / hour
-	signups   *limiter // per IP: 5 accounts / hour
-	posting   *limiter // per user: 30 posts / day
-	liking    *limiter // per user: 600 likes / hour
+	cfg        Config
+	st         *store
+	key        []byte
+	loginFail  *limiter // per handle: 5 wrong passwords / 15 min
+	ipFail     *limiter // per IP: 30 wrong passwords / hour
+	signups    *limiter // per IP: 5 accounts / hour
+	posting    *limiter // per user: 30 posts / day
+	liking     *limiter // per user: 600 likes / hour
+	commenting *limiter // per user: 60 comments / hour
 }
 
 var reserved = map[string]bool{"admin": true, "root": true, "roman": true, "nasa": true, "stsci": true, "ipac": true, "irsa": true,
-	"official": true, "system": true, "feed": true, "login": true, "settings": true, "api": true, "support": true, "moderator": true}
+	"official": true, "system": true, "feed": true, "login": true, "settings": true, "following": true, "activity": true, "pfp": true, "api": true, "support": true, "moderator": true}
 
 // New opens (or creates) the store under cfg.Dir.
 func New(cfg Config) (*Service, error) {
@@ -72,7 +73,7 @@ func New(cfg Config) (*Service, error) {
 	}
 	s := &Service{cfg: cfg, st: st, key: cfg.Key,
 		loginFail: newLimiter(5, 15*time.Minute), ipFail: newLimiter(30, time.Hour),
-		signups: newLimiter(5, time.Hour), posting: newLimiter(30, 24*time.Hour), liking: newLimiter(600, time.Hour)}
+		signups: newLimiter(5, time.Hour), posting: newLimiter(30, 24*time.Hour), liking: newLimiter(600, time.Hour), commenting: newLimiter(60, time.Hour)}
 	if len(s.key) == 0 {
 		if s.key, err = loadKey(filepath.Join(cfg.Dir, "session.key")); err != nil {
 			return nil, err
@@ -111,6 +112,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/login", mutating(s.login))
 	mux.HandleFunc("POST /api/logout", mutating(s.logout))
 	mux.HandleFunc("POST /api/password", mutating(s.password))
+	mux.HandleFunc("POST /api/profile", mutating(s.profile))
 	mux.HandleFunc("POST /api/admin/reset", mutating(s.adminReset))
 	mux.HandleFunc("GET /api/feed", s.feed)
 	mux.HandleFunc("GET /api/sky/{dataset}", s.sky)
@@ -119,8 +121,15 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/posts/{id}", mutating(s.deletePost))
 	mux.HandleFunc("POST /api/posts/{id}/restore", mutating(s.restorePost))
 	mux.HandleFunc("POST /api/posts/{id}/like", mutating(s.like))
+	mux.HandleFunc("GET /api/posts/{id}/comments", s.listComments)
+	mux.HandleFunc("POST /api/posts/{id}/comments", mutating(s.addComment))
+	mux.HandleFunc("DELETE /api/comments/{id}", mutating(s.deleteComment))
+	mux.HandleFunc("POST /api/follow/{handle}", mutating(s.follow))
+	mux.HandleFunc("GET /api/activity", s.activity)
+	mux.HandleFunc("POST /api/activity/seen", mutating(s.activitySeen))
 	mux.HandleFunc("GET /img/{file}", s.image)
-	for _, p := range []string{"GET /feed", "GET /p/{id}", "GET /u/{handle}", "GET /login", "GET /settings"} {
+	mux.HandleFunc("GET /feed", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/", http.StatusMovedPermanently) })
+	for _, p := range []string{"GET /{$}", "GET /top", "GET /p/{id}", "GET /u/{handle}", "GET /login", "GET /join", "GET /settings", "GET /following", "GET /activity", "GET /pfp"} {
 		mux.HandleFunc(p, s.page)
 	}
 }
@@ -159,20 +168,29 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 // ---- accounts ----
 
 type userView struct {
-	Handle  string    `json:"handle"`
-	Admin   bool      `json:"admin"`
-	Created time.Time `json:"created"`
-	Posts   int       `json:"posts"`
+	Handle    string    `json:"handle"`
+	Name      string    `json:"name"`
+	Bio       string    `json:"bio"`
+	Admin     bool      `json:"admin"`
+	Created   time.Time `json:"created"`
+	Posts     int       `json:"posts"`
+	Likes     int       `json:"likes"` // likes received
+	Followers int       `json:"followers"`
+	Following int       `json:"following"`
+	Followed  bool      `json:"followed"`         // by the viewer
+	Unread    int       `json:"unread,omitempty"` // own view only
 }
 
 func (s *Service) viewUser(u *User) userView {
-	n := 0
+	n, likes := 0, 0
 	for _, p := range s.st.db.Posts {
 		if p.UserID == u.ID && !p.Deleted {
 			n++
+			likes += len(p.Likes)
 		}
 	}
-	return userView{Handle: u.Handle, Admin: s.isAdmin(u), Created: u.Created, Posts: n}
+	return userView{Handle: u.Handle, Name: u.Name, Bio: u.Bio, Admin: s.isAdmin(u), Created: u.Created, Posts: n, Likes: likes,
+		Followers: s.followersLocked(u.ID), Following: len(u.Following)}
 }
 
 func (s *Service) isAdmin(u *User) bool {
@@ -187,6 +205,7 @@ func (s *Service) me(w http.ResponseWriter, r *http.Request) {
 	}
 	s.st.mu.RLock()
 	v := s.viewUser(u)
+	v.Unread = s.unreadLocked(s.st.userByID(u.ID))
 	s.st.mu.RUnlock()
 	writeJSON(w, 200, map[string]any{"user": v})
 }
@@ -304,6 +323,46 @@ func (s *Service) password(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"ok": "password changed; other devices are signed out"})
 }
 
+// profile changes the signed-in user's display name and bio.
+func (s *Service) profile(w http.ResponseWriter, r *http.Request) {
+	u := s.current(nil, r)
+	if u == nil {
+		fail(w, 401, "log in first")
+		return
+	}
+	var b struct{ Name, Bio string }
+	if !decode(w, r, &b) {
+		return
+	}
+	s.st.mu.Lock()
+	u.Name = cleanText(b.Name, 40)
+	u.Bio = cleanBio(b.Bio)
+	err := s.st.saveLocked()
+	v := s.viewUser(u)
+	s.st.mu.Unlock()
+	if err != nil {
+		fail(w, 500, "could not save")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"user": v})
+}
+
+// cleanBio keeps up to 200 characters and at most 4 lines.
+func cleanBio(t string) string {
+	lines := strings.Split(strings.ReplaceAll(t, "\r", ""), "\n")
+	for i := range lines {
+		lines[i] = cleanText(lines[i], 200)
+	}
+	if len(lines) > 4 {
+		lines = lines[:4]
+	}
+	out := strings.TrimSpace(strings.Join(lines, "\n"))
+	if r := []rune(out); len(r) > 200 {
+		out = strings.TrimSpace(string(r[:200]))
+	}
+	return out
+}
+
 func (s *Service) setPassword(u *User, pw string) error {
 	salt := newSalt()
 	hashSem <- struct{}{}
@@ -374,6 +433,7 @@ type postView struct {
 	Thumb        string          `json:"thumb"`
 	RemixOf      *postRef        `json:"remixOf"`
 	Remixes      int             `json:"remixes"`
+	Comments     int             `json:"comments"`
 }
 
 // viewLocked builds the JSON view. Callers hold st.mu (read).
@@ -403,6 +463,7 @@ func (s *Service) viewLocked(p *Post, me *User) postView {
 			v.RemixOf = ref
 		}
 	}
+	v.Comments = s.commentCountLocked(p.ID)
 	for _, q := range s.st.db.Posts {
 		if q.RemixOf == p.ID && !q.Deleted {
 			v.Remixes++
@@ -460,8 +521,16 @@ func (s *Service) feed(w http.ResponseWriter, r *http.Request) {
 		}
 		uid = u.ID
 	}
+	following := q.Get("sort") == "following"
+	if following && me == nil {
+		fail(w, 401, "log in to see who you follow")
+		return
+	}
 	list := []*Post{}
 	for _, p := range s.st.db.Posts {
+		if following && !s.follows(s.st.userByID(me.ID), p.UserID) {
+			continue
+		}
 		if !p.Deleted && (uid == "" || p.UserID == uid) {
 			list = append(list, p)
 		}
@@ -482,7 +551,11 @@ func (s *Service) feed(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := map[string]any{"posts": out, "next": next}
 	if uid != "" {
-		resp["user"] = s.viewUser(s.st.userByID(uid))
+		uv := s.viewUser(s.st.userByID(uid))
+		if me != nil {
+			uv.Followed = s.follows(s.st.userByID(me.ID), uid)
+		}
+		resp["user"] = uv
 	}
 	writeJSON(w, 200, resp)
 }
@@ -569,8 +642,9 @@ func (s *Service) createPost(w http.ResponseWriter, r *http.Request) {
 		Region: out.Region, RegionName: out.RegionName, Credit: out.Credit, Label: out.Label, Params: out.Params,
 		W: big.W, H: big.H, Created: time.Now().UTC(), Likes: []string{}}
 	s.st.mu.Lock()
-	if b.RemixOf != "" && s.st.post(b.RemixOf) != nil {
+	if o := s.st.post(b.RemixOf); b.RemixOf != "" && o != nil {
 		p.RemixOf = b.RemixOf
+		s.eventLocked("remix", me.ID, o.UserID, o.ID, p.ID)
 	}
 	s.st.db.Posts = append(s.st.db.Posts, p)
 	err = s.st.saveLocked()
@@ -640,6 +714,7 @@ func (s *Service) like(w http.ResponseWriter, r *http.Request) {
 	}
 	if b.On {
 		likes = append(likes, me.ID)
+		s.eventLocked("like", me.ID, p.UserID, p.ID, "")
 	}
 	p.Likes = likes
 	if err := s.st.saveLocked(); err != nil {
@@ -705,6 +780,21 @@ func (s *Service) page(w http.ResponseWriter, r *http.Request) {
 <meta name="twitter:card" content="summary_large_image">
 <title>%s</title>`, e(title), e(desc), base, p.ID, p.W, p.H, base, p.ID, e(title))
 		}
+	}
+	if og == "" { // every other page: the site card
+		scheme := "http"
+		if isHTTPS(r) {
+			scheme = "https"
+		}
+		base := scheme + "://" + r.Host
+		og = fmt.Sprintf(`<meta property="og:type" content="website">
+<meta property="og:title" content="Roman · develop the telescope's first pictures">
+<meta property="og:description" content="Real data from NASA's Nancy Grace Roman Space Telescope. Pick a patch of sky, turn its infrared light into color, share what you make.">
+<meta property="og:image" content="%s/og.png">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta property="og:url" content="%s%s">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="description" content="Real data from NASA's Nancy Grace Roman Space Telescope. Pick a patch of sky, turn its infrared light into color, share what you make.">`, base, base, html.EscapeString(r.URL.Path))
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")

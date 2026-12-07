@@ -16,13 +16,17 @@ import (
 
 // User is an account. Hash is PBKDF2-SHA256 of the password.
 type User struct {
-	ID      string    `json:"id"`
-	Handle  string    `json:"handle"`
-	Salt    []byte    `json:"salt"`
-	Hash    []byte    `json:"hash"`
-	Iter    int       `json:"iter"`
-	Gen     int       `json:"gen"` // bumped on password change: old sessions stop working
-	Created time.Time `json:"created"`
+	ID        string    `json:"id"`
+	Handle    string    `json:"handle"`
+	Salt      []byte    `json:"salt"`
+	Hash      []byte    `json:"hash"`
+	Iter      int       `json:"iter"`
+	Gen       int       `json:"gen"` // bumped on password change: old sessions stop working
+	Created   time.Time `json:"created"`
+	Name      string    `json:"name,omitempty"` // display name
+	Bio       string    `json:"bio,omitempty"`
+	Following []string  `json:"following,omitempty"` // user IDs
+	SeenAt    time.Time `json:"seenAt,omitempty"`    // activity read up to here
 }
 
 // Post is one shared image.
@@ -46,8 +50,10 @@ type Post struct {
 }
 
 type db struct {
-	Users []*User `json:"users"`
-	Posts []*Post `json:"posts"`
+	Users    []*User    `json:"users"`
+	Posts    []*Post    `json:"posts"`
+	Comments []*Comment `json:"comments"`
+	Events   []*Event   `json:"events"`
 }
 
 // store keeps everything in memory and writes the whole file on each change.

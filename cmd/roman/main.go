@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/umarbektokyo/roman/core/source"
@@ -33,12 +34,21 @@ func main() {
 		os.Exit(0)
 	}
 
-	srv := server.New(
+	loadDotEnv(".env")
+	sources := []source.Source{
+		&source.MAST{Root: filepath.Join(*dataDir, "mast"), Client: &http.Client{Timeout: 30 * time.Minute},
+			Token: func() string { return os.Getenv("MAST_TOKEN") }},
 		&source.Images{Root: filepath.Join(*dataDir, "images")},
 		&source.ASDFDir{Root: filepath.Join(*dataDir, "asdf"), Kind: "asdf"},
-		source.NewSynthetic(filepath.Join(*dataDir, "synth")),
-		&source.OpenUniverse{Root: filepath.Join(*dataDir, "openuniverse"), Client: &http.Client{Timeout: 10 * time.Minute}},
-	)
+	}
+	if os.Getenv("DEMO") == "1" { // made-up and simulated data, for trying the app offline
+		sources = append(sources, source.NewSynthetic(filepath.Join(*dataDir, "synth")),
+			&source.OpenUniverse{Root: filepath.Join(*dataDir, "openuniverse"), Client: &http.Client{Timeout: 10 * time.Minute}})
+	}
+	if os.Getenv("MAST_TOKEN") == "" {
+		log.Print("MAST_TOKEN is not set: Roman data can be browsed but not downloaded")
+	}
+	srv := server.New(sources...)
 	if k := os.Getenv("ROMAN_SESSION_KEY"); k != "" && len(k) < 32 {
 		log.Fatal("ROMAN_SESSION_KEY must be at least 32 characters (or empty to generate one in data/social)")
 	}
@@ -60,6 +70,26 @@ func main() {
 	soc.Register(srv.Mux())
 	log.Printf("roman listening on %s (data: %s)", *addr, *dataDir)
 	log.Fatal(http.ListenAndServe(*addr, srv))
+}
+
+// loadDotEnv sets variables from a KEY=value file, never overriding the
+// environment. For running locally; in Docker the env file is passed in.
+func loadDotEnv(path string) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		k, v, ok := strings.Cut(line, "=")
+		if !ok || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v = strings.TrimSpace(k), strings.Trim(strings.TrimSpace(v), `"'`)
+		if _, set := os.LookupEnv(k); !set && v != "" {
+			os.Setenv(k, v)
+		}
+	}
 }
 
 func envOr(k, def string) string {
