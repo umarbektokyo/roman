@@ -86,8 +86,12 @@ type job struct {
 }
 
 // FrameInfo is what the browser needs to render a loaded region.
+// epoch versions tile URLs, so browsers never keep tiles from an older build.
+var epoch = time.Now().Unix()
+
 type FrameInfo struct {
 	Key          string             `json:"key"`
+	Epoch        int64              `json:"epoch"` // server start: tile URLs change when the server (and its pipeline) does
 	Dataset      source.Dataset     `json:"dataset"`
 	Region       source.Region      `json:"region"`
 	W            int                `json:"w"`
@@ -298,7 +302,7 @@ func (s *Server) run(k, ds, rg string, j *job) {
 		scales[i] = st.Scale
 		q8[i] = pipeline.Q8For(st)
 	}
-	info := FrameInfo{Key: k, Dataset: fr.Dataset, Region: fr.Region, W: fr.W, H: fr.H, Channels: fr.Channels,
+	info := FrameInfo{Key: k, Epoch: epoch, Dataset: fr.Dataset, Region: fr.Region, W: fr.W, H: fr.H, Channels: fr.Channels,
 		Stats: p.Stats, Auto: pipeline.Auto(p), TileSize: pipeline.TileSize, Scales: scales, Q8: q8, WCS: fr.WCS,
 		Prestretched: fr.Prestretched, Notes: fr.Notes, Moods: color.Moods,
 		Timing: map[string]float64{"fetch": ms(t1.Sub(t0)), "prepare": ms(t2.Sub(t1)), "pyramid": ms(t3.Sub(t2))}}

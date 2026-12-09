@@ -23,7 +23,8 @@ import (
 
 // MAST lists and fetches real Roman WFI level-3 sky-cell coadds from the
 // Mikulski Archive for Space Telescopes. Searching is anonymous; downloading
-// needs a (free) MAST token, even for public data. See docs/DATA_NOTES.md.
+// works anonymously for public data; a MAST token is only needed for
+// proprietary data. See docs/DATA_NOTES.md.
 type MAST struct {
 	Root   string       // cache: <Root>/<proposal>.json indexes, <Root>/cells/... pixels
 	Client *http.Client // nil = http.DefaultClient
@@ -330,7 +331,7 @@ func cellName(id string) string {
 }
 
 // ErrNeedToken means downloads need a MAST token and none is set.
-var ErrNeedToken = errors.New("downloading Roman data needs a MAST token (free: https://auth.mast.stsci.edu/token); set MAST_TOKEN")
+var ErrNeedToken = errors.New("MAST asked for a token for this file (free: https://auth.mast.stsci.edu/token); set MAST_TOKEN")
 
 func (m *MAST) token() string {
 	if m.Token == nil {
@@ -378,6 +379,14 @@ func (m *MAST) Fetch(ctx context.Context, id, regionID string, p Progress) (*Fra
 		fr.Channels = append(fr.Channels, ch)
 	}
 	fr.Region.Width, fr.Region.Height = fr.W, fr.H
+	for _, ch := range fr.Channels {
+		DropNegative(ch.Pix, 20)            // artifacts beside saturated stars
+		FillHoles(ch.Pix, fr.W, fr.H, 2000) // saturated star cores
+	}
+	FillCovered(fr) // cores that run into a gap in one filter
+	if !CropToData(fr) {
+		return nil, fmt.Errorf("sky cell %s has no data in these filters", c.ID)
+	}
 	fr.Notes = append(fr.Notes, "Level-3 sky-cell coadds from the Roman pipeline (romancal), longest exposure per filter.")
 	p(1, "ready")
 	return fr, nil
@@ -385,15 +394,14 @@ func (m *MAST) Fetch(ctx context.Context, id, regionID string, p Progress) (*Fra
 
 // productURL resolves a product name to a short-lived download URL.
 func (m *MAST) productURL(ctx context.Context, name string) (string, error) {
-	tok := m.token()
-	if tok == "" {
-		return "", ErrNeedToken
-	}
+	tok := m.token() // optional: public data downloads anonymously (seen Dec 2026)
 	req, err := http.NewRequestWithContext(ctx, "GET", m.api()+"/search/roman/api/v0.1/retrieve_product?product_name="+url.QueryEscape(name), nil)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Authorization", "token "+tok)
+	if tok != "" {
+		req.Header.Set("Authorization", "token "+tok)
+	}
 	req.Header.Set("User-Agent", "roman-photo/1")
 	cl := *m.client()
 	cl.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -403,6 +411,8 @@ func (m *MAST) productURL(ctx context.Context, name string) (string, error) {
 	}
 	resp.Body.Close()
 	switch {
+	case (resp.StatusCode == 401 || resp.StatusCode == 403) && tok == "":
+		return "", ErrNeedToken
 	case resp.StatusCode == 401 || resp.StatusCode == 403:
 		return "", fmt.Errorf("MAST refused the token (HTTP %d); it may have expired", resp.StatusCode)
 	case resp.StatusCode/100 == 3 && resp.Header.Get("Location") != "":
@@ -449,6 +459,11 @@ func (m *MAST) OpenRemote(ctx context.Context, name string) (*RemoteFile, error)
 func (rf *RemoteFile) get(from, to int64) ([]byte, int64, error) {
 	for attempt := 0; attempt < 2; attempt++ {
 		req, _ := http.NewRequest("GET", rf.url, nil)
+		// MAST's S3 links spell out ":443"; the signature covers the host
+		// without it, and Go would send the port in Host (SignatureDoesNotMatch).
+		if req.URL.Port() == "443" {
+			req.Host = req.URL.Hostname()
+		}
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", from, to))
 		req.Header.Set("User-Agent", "roman-photo/1")
 		resp, err := rf.client.Do(req)

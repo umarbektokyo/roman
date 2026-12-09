@@ -47,6 +47,9 @@ type Config struct {
 	AdminPassword string
 	Render        RenderFunc
 	Page          []byte // feed.html; "<!--og-->" is replaced with link-preview tags
+	Contact       string // privacy contact (an email address), shown on /privacy
+	Operator      string // who runs the site, shown on /privacy
+	Hosting       string // where the server is, e.g. "Norway (EEA)", shown on /privacy
 }
 
 // Service holds the store and limits.
@@ -63,7 +66,7 @@ type Service struct {
 }
 
 var reserved = map[string]bool{"admin": true, "root": true, "roman": true, "nasa": true, "stsci": true, "ipac": true, "irsa": true,
-	"official": true, "system": true, "feed": true, "login": true, "settings": true, "following": true, "activity": true, "pfp": true, "api": true, "support": true, "moderator": true}
+	"official": true, "system": true, "feed": true, "login": true, "settings": true, "following": true, "activity": true, "pfp": true, "explore": true, "about": true, "privacy": true, "terms": true, "recover": true, "help": true, "api": true, "support": true, "moderator": true}
 
 // New opens (or creates) the store under cfg.Dir.
 func New(cfg Config) (*Service, error) {
@@ -93,6 +96,16 @@ func New(cfg Config) (*Service, error) {
 			return nil, err
 		}
 	}
+	if n := s.purge(time.Now()); n > 0 {
+		log.Printf("social: removed %d deleted accounts", n)
+	}
+	go func() {
+		for range time.Tick(time.Hour) {
+			if n := s.purge(time.Now()); n > 0 {
+				log.Printf("social: removed %d deleted accounts", n)
+			}
+		}
+	}()
 	return s, nil
 }
 
@@ -127,9 +140,20 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/follow/{handle}", mutating(s.follow))
 	mux.HandleFunc("GET /api/activity", s.activity)
 	mux.HandleFunc("POST /api/activity/seen", mutating(s.activitySeen))
+	mux.HandleFunc("GET /api/site", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 200, map[string]any{"contact": s.cfg.Contact, "operator": s.cfg.Operator, "hosting": s.cfg.Hosting, "terms": termsVersion})
+	})
+	mux.HandleFunc("POST /api/recover", mutating(s.recoverAccount))
+	mux.HandleFunc("POST /api/recovery-codes", mutating(s.newCodes))
+	mux.HandleFunc("GET /api/me/export", s.export)
+	mux.HandleFunc("POST /api/account/delete", mutating(s.deleteAccount))
+	mux.HandleFunc("POST /api/sessions/end", mutating(s.endSessions))
+	mux.HandleFunc("POST /api/report", mutating(s.report))
+	mux.HandleFunc("GET /api/admin/reports", s.adminReports)
+	mux.HandleFunc("POST /api/admin/reports/{id}", mutating(s.adminDecide))
 	mux.HandleFunc("GET /img/{file}", s.image)
 	mux.HandleFunc("GET /feed", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/", http.StatusMovedPermanently) })
-	for _, p := range []string{"GET /{$}", "GET /top", "GET /p/{id}", "GET /u/{handle}", "GET /login", "GET /join", "GET /settings", "GET /following", "GET /activity", "GET /pfp"} {
+	for _, p := range []string{"GET /{$}", "GET /top", "GET /p/{id}", "GET /u/{handle}", "GET /login", "GET /join", "GET /settings", "GET /following", "GET /activity", "GET /pfp", "GET /explore", "GET /about", "GET /privacy", "GET /terms", "GET /recover", "GET /admin"} {
 		mux.HandleFunc(p, s.page)
 	}
 }
@@ -213,6 +237,8 @@ func (s *Service) me(w http.ResponseWriter, r *http.Request) {
 type creds struct {
 	Handle   string `json:"handle"`
 	Password string `json:"password"`
+	Adult    bool   `json:"adult"` // signup: confirms 16 or older (GDPR art. 8)
+	Terms    bool   `json:"terms"` // signup: accepts the terms, has seen the privacy notice
 }
 
 func (s *Service) signup(w http.ResponseWriter, r *http.Request) {
@@ -231,6 +257,12 @@ func (s *Service) signup(w http.ResponseWriter, r *http.Request) {
 	case utf8.RuneCountInString(c.Password) < minPassword || len(c.Password) > maxPassword:
 		fail(w, 400, fmt.Sprintf("password: at least %d characters", minPassword))
 		return
+	case !c.Adult:
+		fail(w, 400, "you need to be 16 or older to have an account")
+		return
+	case !c.Terms:
+		fail(w, 400, "please accept the terms")
+		return
 	}
 	if !s.signups.allow(clientIP(r)) {
 		fail(w, 429, "too many new accounts from here; try again in an hour")
@@ -246,7 +278,10 @@ func (s *Service) signup(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "that handle is taken")
 		return
 	}
-	u := &User{ID: newID(), Handle: c.Handle, Salt: salt, Hash: hash, Iter: pbkdfIter, Created: time.Now().UTC()}
+	codes, hashes := newRecoveryCodes()
+	now := time.Now().UTC()
+	u := &User{ID: newID(), Handle: c.Handle, Salt: salt, Hash: hash, Iter: pbkdfIter, Created: now,
+		TermsAt: now, TermsV: termsVersion, Recovery: hashes}
 	s.st.db.Users = append(s.st.db.Users, u)
 	err := s.st.saveLocked()
 	v := s.viewUser(u)
@@ -256,7 +291,7 @@ func (s *Service) signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setSession(w, r, u)
-	writeJSON(w, 200, map[string]any{"user": v})
+	writeJSON(w, 200, map[string]any{"user": v, "codes": codes})
 }
 
 func (s *Service) login(w http.ResponseWriter, r *http.Request) {
@@ -283,11 +318,12 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.loginFail.reset(c.Handle)
+	restored := s.cancelDeletion(u)
 	s.setSession(w, r, u)
 	s.st.mu.RLock()
 	v := s.viewUser(u)
 	s.st.mu.RUnlock()
-	writeJSON(w, 200, map[string]any{"user": v})
+	writeJSON(w, 200, map[string]any{"user": v, "restored": restored})
 }
 
 func (s *Service) logout(w http.ResponseWriter, r *http.Request) {
@@ -434,6 +470,8 @@ type postView struct {
 	RemixOf      *postRef        `json:"remixOf"`
 	Remixes      int             `json:"remixes"`
 	Comments     int             `json:"comments"`
+	Gone         string          `json:"gone,omitempty"` // owner and admin only: why it is hidden
+	Why          string          `json:"why,omitempty"`
 }
 
 // viewLocked builds the JSON view. Callers hold st.mu (read).
@@ -442,6 +480,9 @@ func (s *Service) viewLocked(p *Post, me *User) postView {
 		Dataset: p.Dataset, DatasetTitle: p.DatasetTitle, Region: p.Region, RegionName: p.RegionName,
 		Credit: p.Credit, Label: p.Label, Params: p.Params, W: p.W, H: p.H,
 		Img: "/img/" + p.ID + ".jpg", Thumb: "/img/" + p.ID + ".t.jpg"}
+	if me != nil && (me.ID == p.UserID || s.isAdmin(me)) {
+		v.Gone, v.Why = p.Gone, p.Why
+	}
 	if a := s.st.userByID(p.UserID); a != nil {
 		v.Author = a.Handle
 	}
@@ -515,7 +556,7 @@ func (s *Service) feed(w http.ResponseWriter, r *http.Request) {
 	var uid string
 	if h := q.Get("user"); h != "" {
 		u := s.st.userByHandle(strings.ToLower(h))
-		if u == nil {
+		if u == nil || !u.DeleteAt.IsZero() {
 			fail(w, 404, "no such user")
 			return
 		}
@@ -672,7 +713,14 @@ func (s *Service) setDeleted(w http.ResponseWriter, r *http.Request, del bool) {
 		fail(w, 403, "not your post")
 		return
 	}
+	if !del && p.Gone == "moderator" && !s.isAdmin(me) {
+		fail(w, 403, "a moderator removed this post: "+p.Why)
+		return
+	}
 	p.Deleted = del
+	if !del {
+		p.Gone, p.Why = "", ""
+	}
 	if err := s.st.saveLocked(); err != nil {
 		fail(w, 500, "could not save")
 		return

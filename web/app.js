@@ -1286,6 +1286,7 @@ if (fromHash) {
   if (fromHash.view) setViewing(true);
   load(fromHash.d, fromHash.g, fromHash.recipe);
 }
+else if (location.hash === '#explore') { $('#empty').hidden = false; openPicker(); } // from the site's Explore link
 else if (last) load(last.d, last.g);
 else { $('#empty').hidden = false; openPicker(); } // nothing to open: go straight to the sky
 addEventListener('hashchange', () => {

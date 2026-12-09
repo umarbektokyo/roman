@@ -3,8 +3,9 @@
 // logged in), the gallery, one picture, profiles, join/log in, settings.
 import { avatar } from './avatar.js';
 import { hueRGB } from './gl.js';
-import { SCOPES, scope, setScope, applyBrand } from './brand.js';
+import { applyBrand } from './brand.js';
 import { pfp } from './pfp.js';
+import * as Acct from './account.js';
 
 /** @param {string} s @returns {any} */
 const $ = (s) => document.querySelector(s);
@@ -61,6 +62,9 @@ const remixURL = (p) => '/develop#' + new URLSearchParams({ d: p.dataset, g: p.r
 const heart = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.6-7.5 10.2-7.5 10.2z"/></svg>';
 
 /** @type {any} */ let me = undefined;
+/** Helpers for the account pages. @type {import('./account.js').Ctx} */
+const ctx = { view, api, toast, esc, nav: (u) => nav(u), getMe: () => me, setMe: (u) => { me = u; renderWho(); } };
+
 async function whoami() {
   if (me === undefined) me = (await api('/api/me').catch(() => ({ user: null }))).user;
   return me;
@@ -183,12 +187,14 @@ async function postView(id) {
       <h1>${esc(p.title || 'Untitled')}</h1>
       <div class="byline"><a class="author" href="/u/${esc(p.author)}">${avatar(p.author, 34)}<span><b>@${esc(p.author)}</b><span class="dim">${ago(p.created)}</span></span></a>${me && !p.mine ? '<button class="pill ghost small" id="fol" hidden>Follow</button>' : ''}</div>
       ${p.label ? `<p class="label">${esc(p.label)}</p>` : ''}
+      ${p.gone === 'moderator' ? `<p class="notice">A moderator removed this picture: ${esc(p.why)}. Only you can see it. Disagree? Write to the contact on the <a class="link" href="/privacy">privacy page</a>.</p>` : p.deleted ? '<p class="notice">Deleted. Only you can see it.</p>' : ''}
       <div class="acts">
         <button class="like" id="like" aria-pressed="${p.liked}" title="Like (L)">${heart}<span id="likes">${p.likes}</span></button>
         <a class="pill" id="remix" href="${remixURL(p)}" title="Open this recipe in the editor (R)">Remix</a>
         <button class="link" id="share">Share</button>
         <a class="link" href="${p.img}" download="roman-${p.id}.jpg">Download</a>
         ${p.canDelete ? '<button class="link danger" id="del">Delete</button>' : ''}
+        ${!p.mine ? '<button class="link faint" id="rep">Report</button>' : ''}
       </div>
       ${p.remixOf ? `<p class="dim">Remix of <a class="link" href="/p/${p.remixOf.id}">${esc(p.remixOf.title || 'a picture')}</a> by @${esc(p.remixOf.author)}</p>` : ''}
       <dl class="kv">
@@ -225,6 +231,7 @@ async function postView(id) {
     };
   }
   comments(p);
+  if ($('#rep')) $('#rep').onclick = () => Acct.report(ctx, 'post', p.id);
   if ($('#fol')) followButton($('#fol'), p.author);
   if (j.remixes?.length) $('#remixes').innerHTML = '<h2 class="sec">Remixes</h2><div class="wall">' + j.remixes.map(card).join('') + '</div>';
 }
@@ -235,8 +242,9 @@ async function comments(p) {
   const list = $('#clist');
   const draw = (/** @type {any[]} */ cs) => {
     list.innerHTML = cs.map((c) => `<li data-id="${c.id}">${avatar(c.author, 28)}<div><p class="cmeta"><a href="/u/${esc(c.author)}"><b>${esc(c.name || '@' + c.author)}</b></a> <span class="faint">${ago(c.created)}</span>
-      ${c.canDelete ? '<button class="link danger small" data-del>Delete</button>' : ''}</p><p class="ctext">${esc(c.text)}</p></div></li>`).join('');
+      ${c.canDelete ? '<button class="link danger small" data-del>Delete</button>' : me && c.author !== me.handle ? '<button class="link faint small" data-rep>Report</button>' : ''}</p><p class="ctext">${esc(c.text)}</p></div></li>`).join('');
     $('#ncom').textContent = cs.length || '';
+    list.querySelectorAll('[data-rep]').forEach((/** @type {HTMLElement} */ b) => { b.onclick = () => Acct.report(ctx, 'comment', /** @type {HTMLElement} */ (b.closest('li')).dataset.id || ''); });
     list.querySelectorAll('[data-del]').forEach((/** @type {HTMLButtonElement} */ b) => {
       b.onclick = async () => {
         if (!b.dataset.armed) { b.dataset.armed = '1'; b.textContent = 'Click again'; setTimeout(() => { b.dataset.armed = ''; b.textContent = 'Delete'; }, 3000); return; }
@@ -360,89 +368,6 @@ async function profile(handle) {
   if (mine && new URLSearchParams(location.search).has('edit')) editProfile();
 }
 
-/** @param {'login'|'join'} mode */
-function auth(mode) {
-  view.className = 'page narrow';
-  const next = new URLSearchParams(location.search).get('next');
-  const safeNext = next && /^\/(?!\/)/.test(next) ? next : null;
-  const join = mode === 'join';
-  document.title = (join ? 'Join' : 'Log in') + ' · Roman';
-  view.innerHTML = `<form class="form" id="f" novalidate>
-    <h1>${join ? 'Join Roman' : 'Welcome back'}</h1>
-    <p class="dim">${join ? 'Pick a handle and a password. No email needed.' : 'Log in with your handle.'}</p>
-    <label for="h">Handle</label>
-    <input id="h" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="20" placeholder="${join ? '3–20 letters, digits or _' : ''}" required>
-    <label for="pw">Password</label>
-    <span class="pw"><input id="pw" type="password" autocomplete="${join ? 'new-password' : 'current-password'}" placeholder="${join ? 'At least 10 characters' : ''}" required><button type="button" class="link" id="show">Show</button></span>
-    <p class="err" id="err" role="alert"></p>
-    <button class="pill big wide" type="submit">${join ? 'Create account' : 'Log in'}</button>
-    <p class="switch">${join ? 'Already have an account? <a class="link" href="/login">Log in</a>' : 'New here? <a class="link" href="/join">Join</a>'}</p>
-    ${join ? '<p class="note faint">There is no email, so there is no password reset by email. Keep your password somewhere safe.</p>' : ''}
-  </form>`;
-  $('#h').focus();
-  $('#show').onclick = () => { const i = $('#pw'); i.type = i.type === 'password' ? 'text' : 'password'; $('#show').textContent = i.type === 'password' ? 'Show' : 'Hide'; };
-  $('#f').onsubmit = async (/** @type {Event} */ e) => {
-    e.preventDefault();
-    const btn = /** @type {HTMLButtonElement} */ ($('#f button[type=submit]'));
-    btn.disabled = true;
-    $('#err').textContent = '';
-    try {
-      const j = await api(join ? '/api/signup' : '/api/login', { handle: $('#h').value.trim(), password: $('#pw').value });
-      me = j.user;
-      renderWho();
-      if (safeNext) location.href = safeNext;
-      else nav(join ? `/u/${me.handle}?edit` : '/');
-    } catch (err) {
-      $('#err').textContent = /** @type {Error} */ (err).message;
-      btn.disabled = false;
-    }
-  };
-}
-
-async function settings() {
-  view.className = 'page narrow';
-  if (!(await whoami())) { nav('/login?next=/settings'); return; }
-  document.title = 'Settings · Roman';
-  view.innerHTML = `<div class="form">
-    <h1>Settings</h1>
-    <p class="dim">Logged in as <a class="link" href="/u/${esc(me.handle)}">@${esc(me.handle)}</a></p>
-    <h2 class="sec">Change password</h2>
-    <form id="pwf"><label for="cur">Current password</label><input id="cur" type="password" autocomplete="current-password">
-      <label for="nw">New password</label><input id="nw" type="password" autocomplete="new-password" placeholder="At least 10 characters">
-      <p class="err" id="perr" role="alert"></p><button class="pill" type="submit">Change password</button>
-      <p class="note faint">Changing it logs out your other devices.</p></form>
-    ${me.admin ? `<h2 class="sec">Admin: reset someone's password</h2>
-    <form id="rf"><label for="rh">Handle</label><input id="rh" autocapitalize="none"><p class="err" id="rerr" role="alert"></p><button class="pill ghost" type="submit">Reset</button></form>` : ''}
-    <h2 class="sec">Telescope</h2>
-    <p class="dim">Which mark the app wears on this device.</p>
-    <p><a class="link" href="/pfp">Make a profile picture with a telescope's mark →</a></p>
-    <div class="scopes" role="radiogroup" aria-label="Telescope">${Object.entries(SCOPES).map(([k, v]) => `<button type="button" role="radio" data-scope="${k}" aria-checked="${scope() === k}"><img src="${v.icon}" alt="" width="40" height="40"><span>${v.name}</span></button>`).join('')}</div>
-    <h2 class="sec">Session</h2>
-    <button class="pill ghost" id="out">Log out</button>
-  </div>`;
-  $('#pwf').onsubmit = async (/** @type {Event} */ e) => {
-    e.preventDefault();
-    try {
-      const j = await api('/api/password', { current: $('#cur').value, new: $('#nw').value });
-      $('#perr').textContent = '';
-      $('#cur').value = $('#nw').value = '';
-      toast(j.ok);
-    } catch (err) { $('#perr').textContent = /** @type {Error} */ (err).message; }
-  };
-  if ($('#rf')) {
-    $('#rf').onsubmit = async (/** @type {Event} */ e) => {
-      e.preventDefault();
-      try {
-        const j = await api('/api/admin/reset', { handle: $('#rh').value.trim() });
-        $('#rerr').innerHTML = `<span class="dim">New password for @${esc($('#rh').value)}: </span><code>${esc(j.password)}</code>`;
-      } catch (err) { $('#rerr').textContent = /** @type {Error} */ (err).message; }
-    };
-  }
-  view.querySelectorAll('[data-scope]').forEach((/** @type {HTMLElement} */ b) => {
-    b.onclick = () => { setScope(b.dataset.scope || 'roman'); view.querySelectorAll('[data-scope]').forEach((x) => x.setAttribute('aria-checked', String(x === b))); };
-  });
-  $('#out').onclick = async () => { await api('/api/logout', {}); me = null; renderWho(); nav('/'); };
-}
 
 // ---------- routing --------------------------------------------------------------
 
@@ -467,9 +392,15 @@ async function route() {
   else if (path === '/activity') await activity();
   else if ((m = path.match(/^\/p\/([a-z2-9]+)$/))) await postView(m[1]);
   else if ((m = path.match(/^\/u\/([a-z0-9_]+)$/))) await profile(m[1]);
-  else if (path === '/login') auth('login');
-  else if (path === '/join') auth('join');
-  else if (path === '/settings') await settings();
+  else if (path === '/login') Acct.auth(ctx, 'login');
+  else if (path === '/join') Acct.auth(ctx, 'join');
+  else if (path === '/recover') Acct.recover(ctx);
+  else if (path === '/settings') await (me ? Acct.settings(ctx) : (nav('/login?next=/settings'), null));
+  else if (path === '/admin') await Acct.admin(ctx);
+  else if (path === '/about') Acct.about(ctx);
+  else if (path === '/privacy') await Acct.privacy(ctx);
+  else if (path === '/terms') Acct.terms(ctx);
+  else if (path === '/explore') location.replace('/develop#explore');
   else if (path === '/pfp') await pfp(view, toast);
   else view.innerHTML = '<div class="empty"><p>Nothing here.</p><a class="link" href="/">Home</a></div>';
 }

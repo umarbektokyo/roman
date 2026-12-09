@@ -2,6 +2,7 @@ package source
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -59,7 +60,7 @@ func TestMASTListAndToken(t *testing.T) {
 	if err != nil || len(regs) == 0 || len(regs[0].Sky) != 4 {
 		t.Fatalf("%v %d", err, len(regs))
 	}
-	if _, err := m.Fetch(context.Background(), "roman-orion", regs[0].ID, nil); err != ErrNeedToken && !strings.Contains(err.Error(), "MAST token") {
+	if _, err := m.Fetch(context.Background(), "roman-orion", regs[0].ID, nil); !errors.Is(err, ErrNeedToken) {
 		t.Errorf("fetch without token: %v", err)
 	}
 	m.Token = func() string { return "x" }

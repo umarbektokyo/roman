@@ -1,32 +1,44 @@
 # Data notes
 
-What we *know* about Roman data, with sources. "Unverified" means we have no real file yet.
+What we *know* about Roman data, with sources. "Unverified" means we have not seen it in a real file.
 
-## Status on 2026-12-06
+## Real Roman level-3 coadds on MAST (verified on real files, 2026-12-09)
 
-- No public Roman flight data on MAST. The only Roman data there is the 2022 DCL triplet test data: raw FITS for one detector (SCA 21816), in 1–58 GB tarballs. Not usable for pictures.
-- First science images are shown on 2026-12-07 at AGU as press images (PNG/TIFF/JPEG). Those go through the `image` adapter.
+Inspected `r01083_p_v03005001002001_083m06x44y57_f062_coadd.asdf` (Orion, program
+1083, romancal 1.0.2) with `tools/asdfinfo`, then loaded a full 5-filter cell
+(`083m06x57y60`, F062 F106 F146 F158 F213) end to end.
 
-## ASDF (from the Roman data handbook, "ASDF format information", updated 2026-11-18)
-
-- Science tree lives under `tree["roman"]`. Keys seen: `roman.meta`, `roman.data`, and `dq` (via roman_datamodels).
-- L2 cal `data` has shape (4088, 4088). **The dtype is not stated** (float32 expected).
-- `meta.exposure.start_time` / `end_time`, plus `meta.observation.{obs_id, visit_id, program, ...}`.
-- Block compression may be zlib, bzip2 or lz4. **Which one Roman uses is unverified.** Our reader handles zlib and bzip2 and reports lz4 as unsupported.
-- WCS is a `gwcs` object. **We cannot evaluate it in Go.** Plan: approximate TAN from reference values, or `tools/convert.py` to fit TAN-SIP.
-- Filter name: expected at `meta.instrument.optical_element`, **unverified**.
-- Example name: `r0000101001001001001_01101_0001_WFI01_cal.asdf`.
-- Simulated sample files (not yet downloaded): https://stsci.box.com/s/rgf1jmj5h72m31jd9citn8hmjialaih4
-- Older roman_datamodels wrapped arrays in astropy `unit/quantity` tags. The reader unwraps `value` if it finds one.
-
-## WFI filters (center wavelength, µm). Imaging only; prism and grism excluded.
-
-F062 0.620 · F087 0.869 · F106 1.060 · F129 1.293 · F146 1.464 (wide) · F158 1.577 · F184 1.842 · F213 2.125
-Source: Roman WFI optical elements table, from memory. **Verify against roman-docs before trusting the decimals.** Only the order matters for color mapping, and the order is certain.
-
-## First real images (checked 2026-12-06 evening)
-
-NASA reveals Roman's first images on 7 Dec 2026, 15:30 ET (21:30 Delft), at AGU26; they post on the Roman site and go to MAST with no proprietary period. Formal science operations start 1 Jan 2027. Nothing to inspect yet: the MAST adapter waits until a real file has been run through `tools/asdfinfo`.
+- **Access:** `GET https://mast.stsci.edu/search/roman/api/v0.1/retrieve_product?product_name=<obs_id>_coadd.asdf`
+  answers **307** to a presigned S3 URL, **anonymously** (no token) for this public
+  data. The S3 URL spells out `:443`; the signature covers the host *without* the
+  port, so the request's Host header must drop it (Go keeps it and gets
+  `SignatureDoesNotMatch`). Ranged reads work (206).
+- **Size:** about 22 MB per filter file (lz4 makes the mostly empty cells small).
+- **Tree:** `roman.meta.model_type = MosaicModel`, `product_type = p_visit_coadd`.
+  Arrays, all `[5000, 5000]`, little-endian: `roman.data` float32 (the image),
+  `roman.err`, `roman.weight`, `roman.var_poisson`, `roman.var_rnoise` float32,
+  `roman.context` uint32 `[1,5000,5000]`.
+- **Compression:** every block is **lz4**, in the asdf library's framing: chunks
+  of [4-byte big-endian length][4-byte little-endian decoded size][lz4 block].
+  `core/asdf/lz4.go` decodes it; sizes match the block headers.
+- **Units:** no `meta.unit` key. Values: sky about 150–300 in a bright nebula
+  field, 0.25 in a faint one (`meta.statistics.image_median`).
+- **WCS** (`meta.wcsinfo`): `projection: TAN`, `ra_ref`/`dec_ref` (the projection
+  region's tangent point), `x_ref`/`y_ref` (0-based reference pixel, far outside
+  the cell, e.g. -31100.5, 31299.5), `pixel_scale_ref` (degrees, 1.5278e-5 =
+  0.055″), `orientation_ref` 0, identity `rotation_matrix`. With
+  CD = [[+s, 0], [0, +s]] the four corners match `s_region` to 1e-6°. So x grows
+  with RA and row 0 is south: stored images are mirrored. The adapter turns them
+  180° (north up, east left).
+- **Coverage:** a visit coadd can cover a small part of its sky cell
+  (`meta.statistics.good_pixel_fraction` 0.04 in one file); the rest is NaN. The
+  adapter crops to where at least half the filters have data.
+- **Saturated stars:** cores are NaN, with large *negative* artifacts beside them
+  (down to -6e6). The adapter drops pixels below median - 20·σ, fills enclosed
+  holes up to 2000 px with the brightest rim value, then fills what most filters
+  cover from the edge inward.
+- **Listing:** in the program 1083 search, most sky cells have one visit per
+  filter.
 
 ## OpenUniverse 2024 simulated coadds (verified on the real files, 2026-12-06)
 

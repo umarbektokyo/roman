@@ -69,7 +69,7 @@ func TestAccountsAndPosts(t *testing.T) {
 	s, ts := setup(t)
 	a := newClient(t, ts)
 
-	if code, _ := a.do("POST", "/api/signup", `{"handle":"ann","password":"correct horse"}`, false); code != 403 {
+	if code, _ := a.do("POST", "/api/signup", `{"handle":"ann","password":"correct horse","adult":true,"terms":true}`, false); code != 403 {
 		t.Fatalf("signup without CSRF header: %d", code)
 	}
 	for _, bad := range []string{`{"handle":"NASA","password":"long enough pw"}`, `{"handle":"a!","password":"long enough pw"}`, `{"handle":"ann","password":"short"}`} {
@@ -77,10 +77,10 @@ func TestAccountsAndPosts(t *testing.T) {
 			t.Errorf("%s: %d", bad, code)
 		}
 	}
-	if code, m := a.do("POST", "/api/signup", `{"handle":"Ann","password":"correct horse"}`, true); code != 200 || m["user"].(map[string]any)["handle"] != "ann" {
+	if code, m := a.do("POST", "/api/signup", `{"handle":"Ann","password":"correct horse","adult":true,"terms":true}`, true); code != 200 || m["user"].(map[string]any)["handle"] != "ann" {
 		t.Fatalf("signup %d %v", code, m)
 	}
-	if code, _ := newClient(t, ts).do("POST", "/api/signup", `{"handle":"ann","password":"correct horse 2"}`, true); code != 409 {
+	if code, _ := newClient(t, ts).do("POST", "/api/signup", `{"handle":"ann","password":"correct horse 2","adult":true,"terms":true}`, true); code != 409 {
 		t.Errorf("duplicate handle: %d", code)
 	}
 	if _, m := a.do("GET", "/api/me", "", false); m["user"] == nil {
@@ -110,7 +110,7 @@ func TestAccountsAndPosts(t *testing.T) {
 	if code, _ := b.do("POST", "/api/posts/"+id+"/like", `{"on":true}`, true); code != 401 {
 		t.Errorf("like logged out: %d", code)
 	}
-	b.do("POST", "/api/signup", `{"handle":"bob","password":"another pass"}`, true)
+	b.do("POST", "/api/signup", `{"handle":"bob","password":"another pass","adult":true,"terms":true}`, true)
 	_, m = b.do("POST", "/api/posts/"+id+"/like", `{"on":true}`, true)
 	b.do("POST", "/api/posts/"+id+"/like", `{"on":true}`, true) // idempotent
 	if l := m["post"].(map[string]any)["likes"]; l != 1.0 {
@@ -192,7 +192,7 @@ func TestAccountsAndPosts(t *testing.T) {
 func TestLoginLimitsAndPassword(t *testing.T) {
 	s, ts := setup(t)
 	a := newClient(t, ts)
-	a.do("POST", "/api/signup", `{"handle":"cat","password":"first password"}`, true)
+	a.do("POST", "/api/signup", `{"handle":"cat","password":"first password","adult":true,"terms":true}`, true)
 	other := newClient(t, ts)
 	if code, _ := other.do("POST", "/api/login", `{"handle":"cat","password":"first password"}`, true); code != 200 {
 		t.Fatal("login", code)
@@ -241,8 +241,8 @@ func TestLoginLimitsAndPassword(t *testing.T) {
 func TestCommentsFollowsActivity(t *testing.T) {
 	_, ts := setup(t)
 	a, b := newClient(t, ts), newClient(t, ts)
-	a.do("POST", "/api/signup", `{"handle":"ann","password":"correct horse"}`, true)
-	b.do("POST", "/api/signup", `{"handle":"bob","password":"another pass"}`, true)
+	a.do("POST", "/api/signup", `{"handle":"ann","password":"correct horse","adult":true,"terms":true}`, true)
+	b.do("POST", "/api/signup", `{"handle":"bob","password":"another pass","adult":true,"terms":true}`, true)
 	_, m := a.do("POST", "/api/posts", `{"key":"k1","params":{"ex":0.5},"title":"Orion"}`, true)
 	id := m["post"].(map[string]any)["id"].(string)
 

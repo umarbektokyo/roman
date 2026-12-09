@@ -339,6 +339,7 @@ export class Viewer {
       const qs = new URLSearchParams();
       if (q8) qs.set('q', '8');
       if (t.layer) qs.set('layer', t.layer);
+      if (info.epoch) qs.set('e', String(info.epoch));
       fetch(`/api/tile/${encodeURIComponent(info.key)}/${t.z}/${t.x}/${t.y}?${qs}`, { signal })
         .then((r) => { if (!r.ok) throw new Error(`tile ${r.status}`); return r.arrayBuffer(); })
         .then((buf) => {

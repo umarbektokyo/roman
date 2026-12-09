@@ -15,6 +15,7 @@ type Comment struct {
 	Text    string    `json:"text"`
 	Created time.Time `json:"created"`
 	Deleted bool      `json:"deleted,omitempty"`
+	Gone    string    `json:"gone,omitempty"` // "account" or "moderator", as on posts
 }
 
 // Event is something that happened to someone: a like, comment, remix or follow.

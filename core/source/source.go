@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -180,4 +181,196 @@ func (r *Registry) Fetch(ctx context.Context, id, region string, p Progress) (*F
 	}
 	p(0.97, "joining regions")
 	return Mosaic(frames)
+}
+
+// CropToData trims a frame to the box where at least half its channels have
+// data (finite, non-zero), plus a small margin. Real Roman sky cells are often
+// only partly covered by a visit; the rest is NaN. Returns false if nothing is
+// covered at all.
+func CropToData(fr *Frame) bool {
+	if fr.W == 0 || fr.H == 0 || len(fr.Channels) == 0 {
+		return false
+	}
+	need := (len(fr.Channels) + 1) / 2
+	x0, y0, x1, y1 := fr.W, fr.H, -1, -1
+	for y := range fr.H {
+		for x := range fr.W {
+			n := 0
+			for _, c := range fr.Channels {
+				v := c.Pix[y*fr.W+x]
+				if v == v && v != 0 && !math.IsInf(float64(v), 0) {
+					n++
+				}
+			}
+			if n >= need {
+				x0, x1 = min(x0, x), max(x1, x)
+				y0, y1 = min(y0, y), max(y1, y)
+			}
+		}
+	}
+	if x1 < 0 {
+		return false
+	}
+	const margin = 8
+	x0, y0 = max(0, x0-margin), max(0, y0-margin)
+	x1, y1 = min(fr.W-1, x1+margin), min(fr.H-1, y1+margin)
+	w, h := x1-x0+1, y1-y0+1
+	if w == fr.W && h == fr.H {
+		return true
+	}
+	for i, c := range fr.Channels {
+		out := make([]float32, w*h)
+		for y := range h {
+			copy(out[y*w:(y+1)*w], c.Pix[(y0+y)*fr.W+x0:(y0+y)*fr.W+x0+w])
+		}
+		fr.Channels[i].Pix = out
+	}
+	if fr.WCS != nil {
+		t := *fr.WCS
+		t.CRPix[0] -= float64(x0)
+		t.CRPix[1] -= float64(y0)
+		fr.WCS = &t
+		fr.Region.Sky = Corners(fr.WCS, w, h)
+	}
+	fr.W, fr.H = w, h
+	fr.Region.Width, fr.Region.Height = w, h
+	return true
+}
+
+// FillHoles fills small enclosed holes (NaN or exactly 0) in a plane with the
+// brightest value on their rim. Real Roman coadds leave saturated star cores
+// empty; drawn as black they look like dark pits in the brightest stars.
+// Holes touching the border or larger than maxArea pixels (real coverage gaps)
+// are left alone.
+func FillHoles(pix []float32, w, h, maxArea int) int {
+	bad := func(v float32) bool { return v != v || v == 0 }
+	seen := make([]bool, len(pix))
+	filled := 0
+	stack, comp := []int{}, []int{}
+	for start := range pix {
+		if seen[start] || !bad(pix[start]) {
+			continue
+		}
+		stack, comp = append(stack[:0], start), comp[:0]
+		seen[start] = true
+		edge, rim := false, float32(0)
+		for len(stack) > 0 {
+			i := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			comp = append(comp, i)
+			x, y := i%w, i/w
+			if x == 0 || y == 0 || x == w-1 || y == h-1 {
+				edge = true
+			}
+			for _, d := range [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+				nx, ny := x+d[0], y+d[1]
+				if nx < 0 || ny < 0 || nx >= w || ny >= h {
+					continue
+				}
+				j := ny*w + nx
+				if !bad(pix[j]) {
+					rim = max(rim, pix[j])
+				} else if !seen[j] {
+					seen[j] = true
+					stack = append(stack, j)
+				}
+			}
+		}
+		if edge || len(comp) > maxArea || rim == 0 {
+			continue
+		}
+		for _, i := range comp {
+			pix[i] = rim
+		}
+		filled += len(comp)
+	}
+	return filled
+}
+
+// FillCovered fills a channel's empty pixels wherever at least half of the
+// other channels have data, growing inward from the hole's edge with the
+// brightest neighbour. It finishes what FillHoles cannot: a saturated core in
+// one filter that runs into a coverage gap. Pixels no filter covers stay empty.
+func FillCovered(fr *Frame) {
+	w, h, n := fr.W, fr.H, len(fr.Channels)
+	ok := func(v float32) bool { return v == v && v != 0 }
+	cov := make([]uint8, w*h)
+	for _, c := range fr.Channels {
+		for i, v := range c.Pix {
+			if ok(v) {
+				cov[i]++
+			}
+		}
+	}
+	for _, c := range fr.Channels {
+		todo := []int{}
+		for i, v := range c.Pix {
+			if !ok(v) && int(cov[i])*2 >= n {
+				todo = append(todo, i)
+			}
+		}
+		for pass := 0; pass < 400 && len(todo) > 0; pass++ {
+			next, set := todo[:0], map[int]float32{}
+			for _, i := range todo {
+				x, y := i%w, i/w
+				best := float32(0)
+				for _, d := range [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+					nx, ny := x+d[0], y+d[1]
+					if nx >= 0 && ny >= 0 && nx < w && ny < h && ok(c.Pix[ny*w+nx]) {
+						best = max(best, c.Pix[ny*w+nx])
+					}
+				}
+				if best > 0 {
+					set[i] = best
+				} else {
+					next = append(next, i)
+				}
+			}
+			if len(set) == 0 {
+				break
+			}
+			for i, v := range set {
+				c.Pix[i] = v
+			}
+			todo = next
+		}
+	}
+}
+
+// DropNegative marks pixels far below the sky as empty (NaN), so the hole
+// filling repairs them. Real Roman coadds carry large negative artifacts beside
+// saturated stars (down to -6e6 next to a sky of a few hundred); averaged into
+// zoomed-out views they pull bright stars to black. The sky level and noise
+// come from a sample: median and 1.4826·MAD. Returns how many were dropped.
+func DropNegative(pix []float32, k float64) int {
+	step := max(1, len(pix)/200000)
+	s := make([]float64, 0, len(pix)/step+1)
+	for i := 0; i < len(pix); i += step {
+		if v := pix[i]; v == v && v != 0 {
+			s = append(s, float64(v))
+		}
+	}
+	if len(s) < 100 {
+		return 0
+	}
+	sort.Float64s(s)
+	med := s[len(s)/2]
+	for i := range s {
+		s[i] = math.Abs(s[i] - med)
+	}
+	sort.Float64s(s)
+	sig := 1.4826 * s[len(s)/2]
+	if sig <= 0 {
+		return 0
+	}
+	cut := float32(med - k*sig)
+	n := 0
+	nan := float32(math.NaN())
+	for i, v := range pix {
+		if v < cut {
+			pix[i] = nan
+			n++
+		}
+	}
+	return n
 }

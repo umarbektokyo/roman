@@ -2,9 +2,9 @@
 // (https://asdf-standard.readthedocs.io): a YAML tree followed by binary blocks.
 //
 // Supported: ndarray references to internal blocks (source: int), any
-// contiguous numeric dtype, both byte orders, zlib and bzip2 block
+// contiguous numeric dtype, both byte orders, zlib, bzip2 and lz4 block
 // compression, astropy quantity wrappers (value + unit).
-// Not supported: lz4 compression, strided arrays, external or inline arrays.
+// Not supported: strided arrays, external or inline arrays.
 // Those return a clear error so we learn about them from real files.
 package asdf
 
@@ -135,6 +135,12 @@ func (f *File) blockData(i int) ([]byte, error) {
 		r = zr
 	case "bzp2":
 		r = bzip2.NewReader(bytes.NewReader(data))
+	case "lz4":
+		out, err := lz4Blocks(data, b.dataSize)
+		if err != nil {
+			return nil, fmt.Errorf("asdf: block %d: %w", i, err)
+		}
+		return out, nil
 	default:
 		return nil, fmt.Errorf("asdf: block %d uses unsupported compression %q", i, b.compression)
 	}

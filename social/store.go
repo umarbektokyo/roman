@@ -27,6 +27,11 @@ type User struct {
 	Bio       string    `json:"bio,omitempty"`
 	Following []string  `json:"following,omitempty"` // user IDs
 	SeenAt    time.Time `json:"seenAt,omitempty"`    // activity read up to here
+	// Consent and recovery (see docs/PRODUCT.md, "What is stored")
+	TermsAt  time.Time `json:"termsAt,omitempty"`  // accepted the terms and confirmed 16+
+	TermsV   string    `json:"termsV,omitempty"`   // which terms version
+	Recovery []string  `json:"recovery,omitempty"` // SHA-256 of unused recovery codes
+	DeleteAt time.Time `json:"deleteAt,omitempty"` // account removal is due then; logging in cancels
 }
 
 // Post is one shared image.
@@ -47,6 +52,8 @@ type Post struct {
 	Likes        []string        `json:"likes"` // user IDs
 	RemixOf      string          `json:"remixOf,omitempty"`
 	Deleted      bool            `json:"deleted,omitempty"`
+	Gone         string          `json:"gone,omitempty"` // why it is hidden: "account" (pending deletion) or "moderator"
+	Why          string          `json:"why,omitempty"`  // moderator's reason, shown to the author
 }
 
 type db struct {
@@ -54,6 +61,7 @@ type db struct {
 	Posts    []*Post    `json:"posts"`
 	Comments []*Comment `json:"comments"`
 	Events   []*Event   `json:"events"`
+	Reports  []*Report  `json:"reports"`
 }
 
 // store keeps everything in memory and writes the whole file on each change.

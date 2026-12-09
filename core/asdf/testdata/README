@@ -1,2 +1,3 @@
 python_*.asdf: written by the Python asdf library (reference implementation) with no compression, zlib and bzp2.
 Regenerate with the snippet in the commit that added them.
+real_lz4_block.bin: one lz4 block from a real Roman L3 coadd (MAST, public), for core/asdf/lz4_test.go.

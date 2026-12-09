@@ -45,9 +45,6 @@ func main() {
 		sources = append(sources, source.NewSynthetic(filepath.Join(*dataDir, "synth")),
 			&source.OpenUniverse{Root: filepath.Join(*dataDir, "openuniverse"), Client: &http.Client{Timeout: 10 * time.Minute}})
 	}
-	if os.Getenv("MAST_TOKEN") == "" {
-		log.Print("MAST_TOKEN is not set: Roman data can be browsed but not downloaded")
-	}
 	srv := server.New(sources...)
 	if k := os.Getenv("ROMAN_SESSION_KEY"); k != "" && len(k) < 32 {
 		log.Fatal("ROMAN_SESSION_KEY must be at least 32 characters (or empty to generate one in data/social)")
@@ -63,6 +60,9 @@ func main() {
 		AdminPassword: os.Getenv("ROMAN_ADMIN_PASSWORD"),
 		Render:        srv.RenderRecipe,
 		Page:          page,
+		Contact:       os.Getenv("ROMAN_CONTACT"),
+		Operator:      os.Getenv("ROMAN_OPERATOR"),
+		Hosting:       os.Getenv("ROMAN_HOSTING"),
 	})
 	if err != nil {
 		log.Fatal(err)

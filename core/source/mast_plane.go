@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/umarbektokyo/roman/core/asdf"
@@ -63,6 +64,7 @@ func (m *MAST) cellPlane(ctx context.Context, product string, p Progress) (Chann
 		return Channel{}, g, err
 	}
 	pix := arr.Float32()
+	g.WCS = turn180(pix, g.W, g.H, g.WCS)
 	out := make([]byte, len(pix)*4)
 	for i, v := range pix {
 		binary.LittleEndian.PutUint32(out[i*4:], math.Float32bits(v))
@@ -78,14 +80,63 @@ func (m *MAST) cellPlane(ctx context.Context, product string, p Progress) (Chann
 	return Channel{Unit: g.Unit, Pix: pix}, g, nil
 }
 
-// Paths inside a level-3 coadd. UNVERIFIED until checked on a real file;
-// docs/DATA_NOTES.md records what the real files contain.
+// Paths inside a level-3 coadd, as seen in real files (MAST, program 1083,
+// romancal 1.0.2): roman.data is float32 [5000,5000], lz4-compressed.
+// There is no meta.unit; the handbook gives MJy/sr for L3 mosaics.
 const (
 	mastDataPath = "roman.data"
-	mastUnitPath = "roman.meta.unit"
+	mastUnitPath = "roman.meta.unit" // absent in romancal 1.0.2; kept in case it appears
 )
 
-// mastWCS reads a TAN approximation of the coadd's WCS from meta.wcsinfo.
+// mastWCS builds the sky-cell TAN projection from meta.wcsinfo, for the array
+// as stored (row 0 south). Sky cells share one tangent point per projection
+// region (ra_ref, dec_ref) with a reference pixel far outside the cell
+// (x_ref, y_ref, 0-based). Checked on real files: the four corners match
+// s_region to 1e-6 degrees. x grows with RA in the stored array, so the image is
+// mirrored relative to the sky; the caller turns it 180 degrees.
 func mastWCS(f *asdf.File, w, h int) (*wcs.TAN, error) {
-	return nil, fmt.Errorf("coadd WCS not read yet: inspect a real file first (go run ./tools/asdfinfo -mast <product>)")
+	get := func(k string) (float64, error) {
+		v, err := strconv.ParseFloat(asdf.String(f.Tree, "roman.meta.wcsinfo."+k), 64)
+		if err != nil {
+			return 0, fmt.Errorf("coadd WCS: meta.wcsinfo.%s missing", k)
+		}
+		return v, nil
+	}
+	var v [5]float64
+	for i, k := range []string{"ra_ref", "dec_ref", "x_ref", "y_ref", "pixel_scale_ref"} {
+		x, err := get(k)
+		if err != nil {
+			return nil, err
+		}
+		v[i] = x
+	}
+	if p := asdf.String(f.Tree, "roman.meta.wcsinfo.projection"); p != "" && p != "TAN" {
+		return nil, fmt.Errorf("coadd WCS: projection %q, only TAN is known", p)
+	}
+	rot := 0.0 // orientation_ref, degrees; 0 in every file seen so far
+	if o, err := get("orientation_ref"); err == nil {
+		rot = o * math.Pi / 180
+	}
+	c, sn, sc := math.Cos(rot), math.Sin(rot), v[4]
+	return &wcs.TAN{CRVal: [2]float64{v[0], v[1]}, CRPix: [2]float64{v[2], v[3]},
+		CD: [2][2]float64{{sc * c, -sc * sn}, {sc * sn, sc * c}}}, nil
+}
+
+// turn180 rotates a stored coadd plane to north up, east left (in place), and
+// returns the matching WCS.
+func turn180(pix []float32, w, h int, t *wcs.TAN) *wcs.TAN {
+	for i, j := 0, len(pix)-1; i < j; i, j = i+1, j-1 {
+		pix[i], pix[j] = pix[j], pix[i]
+	}
+	if t == nil {
+		return nil
+	}
+	f := *t
+	f.CRPix = [2]float64{float64(w-1) - t.CRPix[0], float64(h-1) - t.CRPix[1]}
+	for i := range 2 {
+		for j := range 2 {
+			f.CD[i][j] = -t.CD[i][j]
+		}
+	}
+	return &f
 }

@@ -11,7 +11,7 @@ The site: `/` is a short intro for visitors and the newest pictures for people w
 - **Gallery**: post a picture with a handle and password, like and remix other people's, open a picture by its link (`/p/<id>`) as a print on a wall, then "edit this" to open the recipe in the editor.
 - **Export**: full resolution, 16-bit PNG, optionally on an information plate (night strip, paper print, or a spec sheet with the data and the math). The picture's pixels are never changed; the plate is added around them.
 
-The data is **real Roman commissioning data** from MAST: Orion, the Large Magellanic Cloud, the Galactic bulge, M13 and three deep fields, all public with no proprietary period. Listing what exists needs nothing; downloading needs a free MAST token (`MAST_TOKEN`). `DEMO=1` adds the synthetic and simulated (OpenUniverse 2024) datasets for trying the UI offline. Those are always labeled, in the UI, the gallery and every export.
+The data is **real Roman commissioning data** from MAST: Orion, the Large Magellanic Cloud, the Galactic bulge, M13 and three deep fields, all public with no proprietary period. Listing what exists needs nothing; downloading works anonymously (`MAST_TOKEN` is only needed for proprietary data). `DEMO=1` adds the synthetic and simulated (OpenUniverse 2024) datasets for trying the UI offline. Those are always labeled, in the UI, the gallery and every export.
 
 ## Quick start
 
@@ -37,6 +37,9 @@ To try press images: put PNG/JPEG files in `data/images/`, optionally with a `<f
 | `-healthcheck` | | | probe `/healthz` on `-addr` and exit 0/1 (for the scratch image) |
 | | `MAST_TOKEN` | (none) | MAST API token for downloading Roman data. Free at https://auth.mast.stsci.edu/token. Without it, the sky map still lists everything, and opening a patch says what's missing. |
 | | `DEMO` | (off) | `1` adds the synthetic and OpenUniverse demo datasets |
+| | `ROMAN_CONTACT` | (empty) | privacy contact (an email address), shown on /privacy. Required before opening sign-ups to the public |
+| | `ROMAN_OPERATOR` | (empty) | who runs the site, shown on /privacy |
+| | `ROMAN_HOSTING` | (empty) | where the server is, e.g. "Norway (EEA)", shown on /privacy |
 | | `ROMAN_SESSION_KEY` | generated | HMAC key for login cookies, at least 32 characters. If unset, one is generated in `data/social/session.key`. |
 | | `ROMAN_ADMIN` | (none) | handle of the admin account (may delete any post and reset passwords) |
 | | `ROMAN_ADMIN_PASSWORD` | (none) | creates the admin account with this password on first start, if the handle is free |
@@ -147,3 +150,14 @@ Data: NASA, STScI. Simulated data: OpenUniverse 2024 (OpenUniverse et al. 2025),
 ## License
 
 MIT. The data keeps its own terms: NASA data is public domain; OpenUniverse 2024 is credited above.
+
+## Accounts and privacy
+
+See `docs/PRODUCT.md` for the page map, the flows and the full table of what is stored and why.
+
+- **Join:** handle and password, plus two unticked boxes (16 or older; terms and privacy notice). No email.
+- **Recovery:** 8 one-time recovery codes, shown once at sign-up (stored as SHA-256). `/recover` resets the password with one. Settings can make new ones.
+- **Your data:** Settings → Download my data gives one JSON file with everything (`GET /api/me/export`).
+- **Delete:** Settings → Delete account (password and a second click). Everything is hidden at once and purged after 7 days by an hourly job; logging in before then cancels it.
+- **Reports:** any logged-in person can report a post or comment; the admin's queue is `/admin`. Removing content shows the author the reason, and they can't restore it.
+- **Cookies:** only the signed session cookie, so no consent banner is needed. IP addresses stay in memory for rate limits and are never written to disk.
