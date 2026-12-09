@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"flag"
 	"log"
+	"net/http"
 	"os"
 	"time"
 
@@ -24,7 +25,8 @@ func main() {
 	recipe := flag.String("recipe", "", "JSON params overriding auto (optional)")
 	flag.Parse()
 
-	reg := source.NewRegistry(source.NewSynthetic(*data+"/synth"), &source.ASDFDir{Root: *data + "/asdf"})
+	reg := source.NewRegistry(source.NewSynthetic(*data+"/synth"), &source.ASDFDir{Root: *data + "/asdf"},
+		&source.MAST{Root: *data + "/mast", Client: &http.Client{Timeout: 30 * time.Minute}, Token: func() string { return os.Getenv("MAST_TOKEN") }})
 	t := time.Now()
 	fr, err := reg.Fetch(context.Background(), *ds, *region, nil)
 	if err != nil {

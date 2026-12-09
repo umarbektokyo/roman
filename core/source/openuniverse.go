@@ -83,7 +83,7 @@ func (o *OpenUniverse) dataset() Dataset {
 		Credit:    "Simulated data: OpenUniverse 2024 (OpenUniverse et al. 2025), NASA/IPAC IRSA, doi:10.26131/IRSA569. Not a real observation.",
 		Kind:      "simulation",
 		Synthetic: true,
-		Label:     "simulated · OpenUniverse 2024 · not a real observation",
+		Label:     "Simulated (OpenUniverse 2024), not a real observation",
 	}
 }
 

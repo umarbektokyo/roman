@@ -1,7 +1,7 @@
 /* Design tokens. Use only these; one accent. */
 
-/* Two families, self-hosted (OFL): Inter for everything you read and touch,
-   Instrument Serif for titles only. Inter's Latin subset loads first; the full
+/* Inter (self-hosted, OFL) for everything you read and touch; titles and
+   measured values use the system monospace. Inter's Latin subset loads first; the full
    font (Greek for the math, arrows) only when a page uses those characters. */
 @font-face { font-family: "Inter"; font-style: normal; font-weight: 100 900; font-display: swap;
   src: url(/fonts/inter-latin.woff2) format("woff2");
@@ -11,10 +11,6 @@
   unicode-range: U+0100-0130, U+0132-0151, U+0154-02BA, U+02BD-02C5, U+02C7-02D9, U+02DB, U+02DD-0303, U+0305-0307, U+0309-0328, U+032A-1FFF, U+2070-20AB, U+20AD-2121, U+2123-2211, U+2213-2214, U+2216-FEFE, U+FF00-FFFC; }
 @font-face { font-family: "Inter"; font-style: italic; font-weight: 100 900; font-display: swap;
   src: url(/fonts/inter-italic.woff2) format("woff2"); }
-@font-face { font-family: "Instrument Serif"; font-style: normal; font-weight: 400; font-display: swap;
-  src: url(/fonts/instrument-serif.woff2) format("woff2"); }
-@font-face { font-family: "Instrument Serif"; font-style: italic; font-weight: 400; font-display: swap;
-  src: url(/fonts/instrument-serif-italic.woff2) format("woff2"); }
 
 :root {
   /* surfaces: the image is the surface; UI floats over it */
@@ -50,7 +46,6 @@
   --w-regular: 400;
   --w-medium: 500;
   --tracking: 0;
-  --tracking-wide: 0.08em;  /* only for the small uppercase section labels */
 
   /* space (4px grid) */
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px; --s7: 48px;

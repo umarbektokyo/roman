@@ -38,7 +38,7 @@ i { font-style: normal; font-weight: var(--w-regular); color: var(--accent); }
 .pill.ghost { background: transparent; color: var(--text); box-shadow: inset 0 0 0 1px var(--hair-hi); font-weight: var(--w-regular); }
 .pill.ghost:hover { box-shadow: inset 0 0 0 1px var(--text-dim); filter: none; }
 .synth { flex: none; height: 20px; line-height: 20px; padding: 0 8px; border-radius: var(--r); color: var(--warn); box-shadow: inset 0 0 0 1px currentColor;
-  font-size: var(--fs-xs); letter-spacing: var(--tracking-wide); text-transform: uppercase; white-space: nowrap; opacity: 0.85; }
+  font-size: var(--fs-xs); white-space: nowrap; opacity: 0.85; }
 .acts { display: flex; align-items: center; gap: var(--s2); height: 32px; }
 .credit { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .coords { flex: 1; text-align: center; color: var(--text-dim); white-space: nowrap; opacity: 0; transition: opacity var(--t-med) var(--ease); }
@@ -68,9 +68,9 @@ button:disabled { opacity: 0.3; cursor: default; }
 .modes button[aria-selected="true"] { color: var(--text); }
 .slash { color: var(--text-faint); }
 
-h4 { margin: var(--s5) 0 var(--s2); font-size: var(--fs-xs); font-weight: var(--w-medium); letter-spacing: var(--tracking-wide); color: var(--text-faint);
-  text-transform: uppercase; display: flex; justify-content: space-between; gap: var(--s2); }
-h4 span { text-transform: none; letter-spacing: var(--tracking); }
+h4 { margin: var(--s5) 0 var(--s2); font-size: var(--fs-s); font-weight: var(--w-medium); color: var(--text-dim);
+  display: flex; justify-content: space-between; gap: var(--s2); }
+h4 span { font-weight: var(--w-regular); }
 h4::after { content: ""; flex: 1; height: 1px; background: var(--hair); align-self: center; order: 1; }
 h4 span { order: 2; }
 
@@ -165,8 +165,7 @@ input[type=checkbox] { accent-color: var(--accent); justify-self: start; margin:
 .meter > div { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--text); transition: width var(--t-med) linear; }
 #loaderNum { font-size: var(--fs-s); color: var(--text-dim); min-width: 3ch; text-align: right; }
 #empty { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; color: var(--text-dim); z-index: 4; }
-#compareTag { position: absolute; top: 76px; left: 50%; transform: translateX(-50%); font-size: var(--fs-xs); letter-spacing: var(--tracking-wide);
-  text-transform: uppercase; color: var(--text); z-index: 3; }
+#compareTag { position: absolute; top: 76px; left: 50%; transform: translateX(-50%); font-size: var(--fs-s); color: var(--text); z-index: 3; }
 
 /* sheets: data picker, keys */
 .sheet { position: fixed; inset: 0; z-index: 10; background: var(--sheet); display: flex; flex-direction: column;
@@ -187,7 +186,7 @@ input[type=checkbox] { accent-color: var(--accent); justify-self: start; margin:
 .dslist button:hover, .dslist button[aria-current="true"] { color: var(--text); }
 .dslist button[aria-current="true"] .t::before { content: "→ "; color: var(--accent); }
 .dslist .date { font-size: var(--fs-s); }
-.dslist .kind { font-size: var(--fs-xs); letter-spacing: var(--tracking-wide); justify-self: end; color: var(--text-faint); }
+.dslist .kind { font-size: var(--fs-xs); justify-self: end; color: var(--text-faint); }
 .dslist .kind.synthetic { color: var(--warn); }
 .dslist .t { grid-column: 1 / -1; font-size: var(--fs-l); }
 .dsdetail { overflow-y: auto; max-width: 640px; }
@@ -277,7 +276,7 @@ a.text { text-decoration: none; }
   #top { position: fixed; height: calc(48px + env(safe-area-inset-top)); padding-left: var(--s4); padding-right: var(--s4); }
   .synth { display: none; }
   .title { font-size: 17px; }
-  #app.synthetic .ident::after { content: "synthetic"; color: var(--warn); font-size: var(--fs-xs); letter-spacing: var(--tracking-wide); text-transform: uppercase; }
+  #app.synthetic .ident::after { content: "synthetic"; color: var(--warn); font-size: var(--fs-xs); }
   #foot { position: relative; height: auto; background: none; flex-wrap: wrap; padding: var(--s3) var(--s4) calc(var(--s4) + env(safe-area-inset-bottom)); }
   .coords { order: -1; flex-basis: 100%; text-align: left; opacity: 1; }
   #perf, #btnCompare { display: none; }
@@ -346,3 +345,4 @@ a.text { text-decoration: none; }
 }
 
 input, textarea, select { border-radius: var(--r); }
+#loaderStage::first-letter { text-transform: uppercase; }

@@ -21,6 +21,7 @@ import (
 	"math"
 	"mime"
 	"net/http"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -124,7 +125,27 @@ func New(sources ...source.Source) *Server {
 	mime.AddExtensionType(".webmanifest", "application/manifest+json")
 	static, _ := fs.Sub(web.FS, ".")
 	files := http.FileServerFS(static)
+	shell, _ := fs.ReadFile(web.FS, "feed.html")
 	s.mux.Handle("GET /", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		switch {
+		case p == "/gallery":
+			http.Redirect(w, r, "/top", http.StatusMovedPermanently)
+			return
+		case strings.HasPrefix(p, "/@") && !strings.Contains(p[2:], "/"):
+			http.Redirect(w, r, "/u/"+p[2:], http.StatusMovedPermanently)
+			return
+		}
+		if name := strings.TrimPrefix(path.Clean(p), "/"); name != "" && !strings.HasPrefix(p, "/api/") {
+			if _, err := fs.Stat(static, name); err != nil && shell != nil {
+				// unknown address: the site's own "not found" page, not Go's plain text
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-cache")
+				w.WriteHeader(http.StatusNotFound)
+				w.Write(shell)
+				return
+			}
+		}
 		w.Header().Set("Cache-Control", "no-cache")
 		files.ServeHTTP(w, r)
 	}))
@@ -168,7 +189,7 @@ func (s *Server) RenderRecipe(key string, raw json.RawMessage) (*social.Rendered
 	fr := e.prep.Frame
 	label := fr.Dataset.Label
 	if fr.Dataset.Synthetic && label == "" {
-		label = "synthetic data · not a real observation"
+		label = "Synthetic data, not a real observation"
 	}
 	return &social.Rendered{Img: export.RGB{W: img.W, H: img.H, Pix: img.Pix}, Dataset: fr.Dataset.ID,
 		DatasetTitle: fr.Dataset.Title, Region: fr.Region.ID, RegionName: fr.Region.Name, Credit: fr.Dataset.Credit,

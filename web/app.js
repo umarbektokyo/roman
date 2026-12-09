@@ -344,7 +344,7 @@ function surprise() {
   params.mood = 'custom';
   rebase();
   changed(true);
-  toast('A random palette. Same data, different colors.', { label: 'undo', fn: () => undoRedo(-1) });
+  toast('A random palette. Same data, different colors.', { label: 'Undo', fn: () => undoRedo(-1) });
 }
 $('#btnSurprise').onclick = surprise;
 
@@ -389,7 +389,7 @@ function resetAuto() {
   if (crop) params.crop = crop;
   rebase();
   changed(true);
-  toast('Back to auto.', { label: 'undo', fn: () => undoRedo(-1) });
+  toast('Back to auto.', { label: 'Undo', fn: () => undoRedo(-1) });
 }
 
 // ---------- frame (crop) ---------------------------------------------------------------
@@ -724,7 +724,7 @@ function load(dataset, region, recipe) {
   if (es) es.close();
   $('#empty').hidden = true;
   if (!intro) $('#loader').hidden = false;
-  $('#loaderStage').textContent = 'connecting';
+  $('#loaderStage').textContent = 'Connecting';
   $('#loaderBar').style.width = '0%';
   $('#loaderNum').textContent = '0';
   es = new EventSource(`/api/load?dataset=${encodeURIComponent(dataset)}&region=${encodeURIComponent(region)}`);
@@ -771,11 +771,11 @@ function ready(fi, recipe) {
   $('#loader').hidden = true;
   $('#title').textContent = `${fi.dataset.title} · ${fi.region.name}`;
   $('#viewTitle').textContent = `${fi.dataset.title} · ${fi.region.name}`;
-  $('#viewCredit').textContent = fi.dataset.synthetic ? (fi.dataset.label || 'synthetic data · not a real observation') : 'credit: ' + fi.dataset.credit;
+  $('#viewCredit').textContent = fi.dataset.synthetic ? (fi.dataset.label || 'Synthetic data, not a real observation') : fi.dataset.credit;
   $('#synth').hidden = !fi.dataset.synthetic;
-  $('#synth').textContent = fi.dataset.kind === 'simulation' ? 'simulated' : 'synthetic'; $('#synth').title = fi.dataset.label || 'Synthetic data, not a real observation';
+  $('#synth').textContent = fi.dataset.kind === 'simulation' ? 'Simulated' : 'Synthetic'; $('#synth').title = fi.dataset.label || 'Synthetic data, not a real observation';
   $('#app').classList.toggle('synthetic', !!fi.dataset.synthetic);
-  $('#credit').textContent = (fi.dataset.synthetic ? '' : 'credit: ') + fi.dataset.credit;
+  $('#credit').textContent = fi.dataset.credit;
   setInset();
   viewer.setFrame(fi);
   buildRibbon();
@@ -900,7 +900,7 @@ async function selectDataset(d, region) {
         <span class="num">${r.width ? `${r.width}×${r.height} · ${bytes(r.bytes)}` : ''}</span></li>`).join('')}</ol>
       ${n > 1 ? `<p class="dim">${n} regions, joined into one picture. Shift-click a region again to drop it.</p>` : ''}
       <button class="pill go" id="btnDevelop">${n > 1 ? `Develop ${n} regions joined` : d.ready ? 'Develop' : 'Download and develop'}</button>
-      <p class="dim" style="margin-top:24px">${d.synthetic ? d.credit : 'credit: ' + d.credit}</p>`;
+      <p class="dim" style="margin-top:24px">${d.credit}</p>`;
     box.querySelectorAll('[data-id]').forEach((/** @type {any} */ el) => {
       el.onclick = (/** @type {MouseEvent} */ e) => { selRegion = e.shiftKey || e.metaKey || e.ctrlKey ? joinRegion(selRegion, el.dataset.id) : el.dataset.id; draw(); };
       el.onkeydown = (/** @type {KeyboardEvent} */ e) => { if (e.key === 'Enter') load(d.id, el.dataset.id); };
@@ -1071,10 +1071,10 @@ async function openPost() {
   const sh = $('#postSheet');
   sh.hidden = false;
   const u = await whoami();
-  $('#postWho').innerHTML = u ? `posting as <a class="text" href="/u/${u.handle}">@${u.handle}</a>` :
-    `<a class="text accent" href="/login?next=${encodeURIComponent('/' + location.hash)}">log in or create an account</a> to post`;
+  $('#postWho').innerHTML = u ? `Posting as <a class="text" href="/u/${u.handle}">@${u.handle}</a>` :
+    `<a class="text accent" href="/login?next=${encodeURIComponent('/' + location.hash)}">Log in or create an account</a> to post`;
   $('#postGo').disabled = !u;
-  $('#postFrom').textContent = remixOf ? 'remix · credits the original' : '';
+  $('#postFrom').textContent = remixOf ? 'A remix. The original is credited.' : '';
   const [, , w, h] = frameRect(params);
   $('#postSize').textContent = `${Math.round(w)} × ${Math.round(h)} px · ${info.dataset.synthetic ? (info.dataset.label || 'synthetic') : 'credit: ' + info.dataset.credit}`;
   const t = $('#postTitle');
@@ -1085,7 +1085,7 @@ async function openPost() {
 async function doPost() {
   const btn = $('#postGo');
   btn.disabled = true;
-  btn.textContent = 'rendering…';
+  btn.textContent = 'Rendering…';
   try {
     const r = await fetch('/api/posts', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'roman' },
@@ -1095,12 +1095,12 @@ async function doPost() {
     if (!r.ok) throw new Error(j.error || r.statusText);
     lastPost = { id: j.post.id, params: JSON.stringify(params) };
     closeSheets();
-    toast('Posted to the gallery.', { label: 'view →', fn: () => { location.href = '/p/' + j.post.id; } });
+    toast('Posted to the gallery.', { label: 'View', fn: () => { location.href = '/p/' + j.post.id; } });
   } catch (e) {
     toast('Could not post: ' + /** @type {Error} */ (e).message);
   } finally {
     btn.disabled = false;
-    btn.textContent = 'post →';
+    btn.textContent = 'Post';
   }
 }
 $('#btnPost').onclick = openPost;

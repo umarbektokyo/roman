@@ -39,18 +39,18 @@
 
   <aside id="panel" aria-label="Controls">
     <div class="modes" role="tablist" aria-label="Mode">
-      <button role="tab" data-mode="guided" aria-selected="true" title="Guided (G)">guided</button><span class="slash">/</span><button role="tab" data-mode="geek" aria-selected="false" title="Geek (G)">geek</button>
+      <button role="tab" data-mode="guided" aria-selected="true" title="Guided (G)">Guided</button><span class="slash">/</span><button role="tab" data-mode="geek" aria-selected="false" title="Geek (G)">Geek</button>
     </div>
 
     <div id="guided" class="mode">
-      <h4>light</h4>
+      <h4>Light</h4>
       <div class="pad" id="pad" tabindex="0" role="slider" aria-label="Light: exposure up and down, contrast left and right"
            data-why="One gesture for light. Up/down: exposure. Left/right: contrast. Left lifts faint gas, right keeps the sky darker. Double-click resets.">
         <svg viewBox="0 0 200 120" preserveAspectRatio="none"></svg>
         <div class="pad-read num"><span><i>ε</i> <b id="padE"></b></span><span><i>β</i> <b id="padB"></b></span></div>
       </div>
 
-      <h4>spectrum</h4>
+      <h4>Color</h4>
       <div class="ribbon" id="ribbon" data-why="Roman sees infrared, which has no color. Each filter is a node on the color line. Drag a node to give that filter a different color.">
         <svg viewBox="0 0 200 44" preserveAspectRatio="none" aria-label="Filter colors"></svg>
       </div>
@@ -58,7 +58,7 @@
       <div class="sl" data-k="shift" data-why="Rotates every filter's color around the color wheel together. The structure stays, the palette changes."><label><i>Δh</i> shift</label><input type="range" min="-180" max="180" step="1"><output class="num"></output></div>
       <div class="sl" data-k="sat" data-why="How strong the colors are. 0 is pure brightness, no color."><label><i>χ</i> chroma</label><input type="range" min="0" max="2.5" step="0.01"><output class="num"></output></div>
 
-      <h4>form</h4>
+      <h4>Detail</h4>
       <div class="sl" data-k="hl" data-why="Rolls off the brightest light so stars stay small and keep their color instead of turning into white discs."><label><i>κ</i> highlights</label><input type="range" min="0" max="1" step="0.01"><output class="num"></output></div>
       <div class="sl" data-k="sh" data-why="Bends the tone curve: lifts (or sinks) faint light without moving black or white."><label><i>γ</i> shadows</label><input type="range" min="-1" max="1" step="0.01"><output class="num"></output></div>
       <div class="sl" data-k="dn" data-why="Smooths grain only where there is no real signal. Stars and edges are left alone."><label><i>σ</i> noise</label><input type="range" min="0" max="1" step="0.01"><output class="num"></output></div>
@@ -68,28 +68,28 @@
       <div class="sl" data-k="tmp" data-why="Shifts the whole picture cooler (left) or warmer (right). A look, not a measurement."><label><i>τ</i> warmth</label><input type="range" min="-1" max="1" step="0.01"><output class="num"></output></div>
       <div class="sl" data-k="vig" data-why="Darkens toward the corners of the frame and pulls the eye inward. A photographic choice, not data."><label><i>ν</i> vignette</label><input type="range" min="0" max="1" step="0.01"><output class="num"></output></div>
 
-      <h4>frame</h4>
+      <h4>Frame</h4>
       <div class="aspects" id="aspects" data-why="Pick a shape, then pan and zoom the image under the frame. Export uses exactly this crop."></div>
 
       <div class="row-acts">
-        <button class="text" id="btnSurprise" title="Random palette (X)">surprise</button>
-        <button class="text" id="btnAuto" title="Reset to auto (R)">auto</button>
+        <button class="text" id="btnSurprise" title="Random palette (X)">Surprise</button>
+        <button class="text" id="btnAuto" title="Reset to auto (R)">Auto</button>
       </div>
     </div>
 
     <div id="geek" class="mode" hidden>
-      <h4>pipeline <span>click a line to toggle</span></h4>
+      <h4>Pipeline <span>click a line to toggle</span></h4>
       <ol class="eqs" id="eqs"></ol>
-      <h4>stretch</h4>
+      <h4>Stretch</h4>
       <svg id="curve" viewBox="0 0 100 60" preserveAspectRatio="none" aria-label="Stretch curve"></svg>
       <div class="params">
         <label>f</label><select id="gStretch"><option value="asinh">asinh</option><option value="log">log</option><option value="sqrt">sqrt</option><option value="linear">linear</option></select>
         <label title="color-preserving stretch (Lupton et al. 2004)">ratio</label><input id="gPreserve" type="checkbox">
       </div>
       <div class="params" id="gNums"></div>
-      <h4>channels <span>drag on a histogram</span></h4>
+      <h4>Channels <span>drag on a histogram</span></h4>
       <div id="chans"></div>
-      <h4>frame</h4>
+      <h4>Frame</h4>
       <dl id="frameInfo" class="kv"></dl>
     </div>
 
@@ -100,8 +100,8 @@
     <span id="credit" class="credit"></span>
     <span id="coords" class="coords num"></span>
     <span class="foot-r">
-      <button class="text" id="btnUndo" hidden title="Undo (⌘Z)">undo</button>
-      <button class="text" id="btnCompare" title="Hold to compare with auto (\)">compare</button>
+      <button class="text" id="btnUndo" hidden title="Undo (⌘Z)">Undo</button>
+      <button class="text" id="btnCompare" title="Hold to compare with auto (\)">Compare</button>
       <span id="perf" class="num"></span>
       <button class="text num" id="zoomPct" title="Fit (F) · 1:1 (1)">—</button>
       <button class="text" id="btnKeys" title="Shortcuts (?)">?</button>
@@ -137,7 +137,7 @@
     <dt>⌘Z ⇧⌘Z</dt><dd>undo / redo</dd>
     <dt>Esc</dt><dd>close</dd>
   </dl>
-  <button class="text accent" id="btnReplay">replay intro</button>
+  <button class="text accent" id="btnReplay">Replay intro</button>
 </div>
 
 <div id="postSheet" class="sheet narrow" hidden role="dialog" aria-label="Post to the gallery">
@@ -148,7 +148,7 @@
     <p class="dim" id="postSize"></p>
     <p class="dim" id="postFrom"></p>
     <p class="dim" id="postWho"></p>
-    <button class="text accent go" id="postGo">post →</button>
+    <button class="text accent go" id="postGo">Post</button>
     <p class="faint">The server renders the picture from this recipe; others can open it and remix.</p>
   </div>
 </div>
@@ -158,14 +158,14 @@
   <div class="ex-body">
     <div class="plates" id="plates" role="radiogroup" aria-label="Plate style"></div>
     <p class="faint" id="exNote">Full resolution, 16-bit PNG. The picture is never changed. The gold edge sits beside it and carries the whole recipe as a code: drop the file back on Roman to remix it.</p>
-    <button class="text accent go" id="exGo">export →</button>
+    <button class="text accent go" id="exGo">Export</button>
   </div>
 </div>
 
 <div id="viewBar" hidden>
   <span class="vt"><b id="viewTitle"></b><span id="viewCredit"></span></span>
-  <a class="text" href="/feed">gallery</a>
-  <button class="text accent" id="btnEdit">edit this →</button>
+  <a class="text" href="/feed">Gallery</a>
+  <button class="text accent" id="btnEdit">Edit this</button>
 </div>
 
 <div id="toast" role="status" aria-live="polite"></div>

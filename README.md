@@ -80,7 +80,7 @@ Export and gallery posts: the same recipe runs through core/pipeline.Render on t
 
 - **NASA/IPAC IRSA** (`nasa-irsa-simulations.s3.amazonaws.com`, public, free): the OpenUniverse 2024 coadds. The app reads the FITS header with an HTTP range request, then downloads only the science plane of each filter (about 29 MB of each 490 MB file). It identifies itself as `roman-photo/1` and downloads one block at a time.
 - **MAST** (`mast.stsci.edu`): the list of Roman observations per program (anonymous, cached 6 h in `data/mast/`), and the coadd files (with `MAST_TOKEN`; MAST answers with a short-lived signed S3 link, read with range requests).
-- Nothing else. There's no analytics and no third-party script. Fonts (Inter, Instrument Serif, both OFL) are served by the app.
+- Nothing else. There's no analytics and no third-party script. The font (Inter, OFL) is served by the app.
 
 ## API
 

@@ -24,7 +24,7 @@ type Dataset struct {
 	Credit      string `json:"credit"`
 	Kind        string `json:"kind"`            // "synthetic", "simulation", "asdf", "image"
 	Synthetic   bool   `json:"synthetic"`       // not a real observation (ours or someone's simulation)
-	Label       string `json:"label,omitempty"` // honest one-line badge when Synthetic; empty = "synthetic data · not a real observation"
+	Label       string `json:"label,omitempty"` // honest one-line badge when Synthetic; empty = "Synthetic data, not a real observation"
 	Ready       bool   `json:"ready"`           // already local; Fetch won't download/generate
 	Telescope   string `json:"telescope"`       // "roman" or "webb"; empty means roman
 }

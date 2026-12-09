@@ -138,22 +138,20 @@ async function lander() {
     </div>
   </section>
   <section class="steps" aria-label="How it works">
-    <div><span class="step">1</span><h3>Pick a patch of sky</h3><p>Roman has already looked at the Orion Nebula, the Large Magellanic Cloud, the heart of the Milky Way and more. Choose a place on the sky map.</p></div>
-    <div><span class="step">2</span><h3>Develop it</h3><p>The telescope sees in infrared, so there is no "true" color. You decide which light becomes which color, how bright, how soft.</p></div>
-    <div><span class="step">3</span><h3>Share it</h3><p>Post it to the gallery, download it full size, or remix someone else's picture.</p></div>
+    <div><h3><span class="step">01</span>Pick a patch of sky</h3><p>Roman has already looked at the Orion Nebula, the Large Magellanic Cloud, the heart of the Milky Way and more. Choose a place on the sky map.</p></div>
+    <div><h3><span class="step">02</span>Develop it</h3><p>The telescope sees in infrared, so there is no "true" color. You decide which light becomes which color, how bright, how soft.</p></div>
+    <div><h3><span class="step">03</span>Share it</h3><p>Post it to the gallery, download it full size, or remix someone else's picture.</p></div>
   </section>
   <section class="made" id="made"><h2 class="sec">Made by people</h2><div id="landerWall"></div>
     <p class="center"><a class="link" href="/top">Open the gallery →</a></p></section>`;
-  const j = await wall('/api/feed?sort=top', $('#landerWall'),
+  // the hero is always a real Roman frame; the wall below shows what people made
+  const img = new Image();
+  img.alt = 'The Trapezium in the Orion Nebula, seen by the Roman Space Telescope';
+  img.onload = () => { $('#heroImg')?.append(img); requestAnimationFrame(() => img.classList.add('in')); };
+  img.src = '/hero-orion.jpg';
+  $('#heroCredit').innerHTML = 'The Trapezium, Orion Nebula. Roman WFI, five infrared filters, developed here with the default recipe. NASA, STScI. <a href="/develop#d=roman-orion&g=083m06x57y60">Develop it yourself →</a>';
+  await wall('/api/feed?sort=top', $('#landerWall'),
     '<p class="empty">Nothing here yet. <a class="link" href="/develop">Be the first →</a></p>').catch(() => null);
-  const top = j?.posts?.[0];
-  if (top) {
-    const img = new Image();
-    img.alt = '';
-    img.onload = () => { $('#heroImg')?.append(img); requestAnimationFrame(() => img.classList.add('in')); };
-    img.src = top.img;
-    $('#heroCredit').innerHTML = `<a href="/p/${top.id}">${esc(top.title || 'Untitled')}</a> by <a href="/u/${esc(top.author)}">@${esc(top.author)}</a>`;
-  }
 }
 
 /** @param {'new'|'top'|'following'} sort */
@@ -185,7 +183,7 @@ async function postView(id) {
     <figure class="plate"><img src="${p.img}" alt="${esc(p.title)}" width="${p.w}" height="${p.h}"></figure>
     <aside class="side">
       <h1>${esc(p.title || 'Untitled')}</h1>
-      <div class="byline"><a class="author" href="/u/${esc(p.author)}">${avatar(p.author, 34)}<span><b>@${esc(p.author)}</b><span class="dim">${ago(p.created)}</span></span></a>${me && !p.mine ? '<button class="pill ghost small" id="fol" hidden>Follow</button>' : ''}</div>
+      <div class="byline"><a class="author" href="/u/${esc(p.author)}">${avatar(p.author, 34)}<span><b>@${esc(p.author)}</b><span class="dim">${ago(p.created)}</span></span></a>${me && !p.mine ? '<button class="pill ghost small" id="fol" data-quiet hidden>Follow</button>' : ''}</div>
       ${p.label ? `<p class="label">${esc(p.label)}</p>` : ''}
       ${p.gone === 'moderator' ? `<p class="notice">A moderator removed this picture: ${esc(p.why)}. Only you can see it. Disagree? Write to the contact on the <a class="link" href="/privacy">privacy page</a>.</p>` : p.deleted ? '<p class="notice">Deleted. Only you can see it.</p>' : ''}
       <div class="acts">
@@ -194,7 +192,6 @@ async function postView(id) {
         <button class="link" id="share">Share</button>
         <a class="link" href="${p.img}" download="roman-${p.id}.jpg">Download</a>
         ${p.canDelete ? '<button class="link danger" id="del">Delete</button>' : ''}
-        ${!p.mine ? '<button class="link faint" id="rep">Report</button>' : ''}
       </div>
       ${p.remixOf ? `<p class="dim">Remix of <a class="link" href="/p/${p.remixOf.id}">${esc(p.remixOf.title || 'a picture')}</a> by @${esc(p.remixOf.author)}</p>` : ''}
       <dl class="kv">
@@ -205,9 +202,10 @@ async function postView(id) {
       </dl>
       <section class="comments" aria-label="Comments"><h2 class="sec small">Comments <span class="faint" id="ncom">${p.comments || ''}</span></h2>
         <ol id="clist"></ol>
-        ${me ? `<form id="cform" class="cform">${avatar(me.handle, 28)}<textarea id="ctext" rows="1" maxlength="500" placeholder="Say something about it" aria-label="Comment"></textarea><button class="pill small" type="submit">Send</button></form>`
+        ${me ? `<form id="cform" class="cform">${avatar(me.handle, 28)}<textarea id="ctext" rows="1" maxlength="500" placeholder="Say something about it" aria-label="Comment"></textarea><button class="pill ghost small" type="submit">Send</button></form>`
     : `<p class="dim"><a class="link" href="/join?next=/p/${p.id}">Join</a> or <a class="link" href="/login?next=/p/${p.id}">log in</a> to comment.</p>`}
       </section>
+      ${!p.mine ? '<p class="fine"><button class="link faint small" id="rep">Report this picture</button></p>' : ''}
     </aside></article>
     <section id="remixes"></section>`;
   $('#like').onclick = () => like(p);
@@ -277,7 +275,7 @@ async function comments(p) {
 /** A Follow / Following toggle. @param {HTMLButtonElement} b @param {string} handle @param {boolean} [known] @param {(n:number)=>void} [onCount] */
 async function followButton(b, handle, known, onCount) {
   let on = known ?? !!(await api('/api/feed?limit=1&user=' + encodeURIComponent(handle)).catch(() => ({}))).user?.followed;
-  const draw = () => { b.textContent = on ? 'Following' : 'Follow'; b.classList.toggle('ghost', on); b.setAttribute('aria-pressed', String(on)); b.hidden = false; };
+  const draw = () => { b.textContent = on ? 'Following' : 'Follow'; b.classList.toggle('ghost', on || 'quiet' in b.dataset); b.setAttribute('aria-pressed', String(on)); b.hidden = false; };
   draw();
   b.onclick = async () => {
     if (!me) { nav('/join?next=' + encodeURIComponent(location.pathname)); return; }
@@ -320,7 +318,9 @@ async function profile(handle) {
   view.innerHTML = '<div id="prof"></div><div id="w"></div>';
   let j;
   try {
-    j = await wall('/api/feed?user=' + encodeURIComponent(handle), $('#w'), '<p class="empty">No pictures yet.</p>');
+    j = await wall('/api/feed?user=' + encodeURIComponent(handle), $('#w'), me?.handle === handle
+      ? '<div class="empty"><p>Your pictures will show up here.</p><a class="pill" href="/develop#explore">Develop your first one</a></div>'
+      : '<p class="empty">No pictures yet.</p>');
   } catch {
     view.innerHTML = '<div class="empty"><p>No one here goes by that name.</p><a class="link" href="/top">Go to the gallery</a></div>';
     return;
@@ -333,7 +333,7 @@ async function profile(handle) {
       ${avatar(u.handle, 88)}
       <div class="pinfo">
         <h1>${esc(u.name || '@' + u.handle)}</h1>
-        <p class="dim">${u.name ? '@' + esc(u.handle) + ' · ' : ''}joined ${new Date(u.created).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</p>
+        <p class="dim">${u.name ? '@' + esc(u.handle) + ' · ' : ''}Joined ${new Date(u.created).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</p>
         ${u.bio ? `<p class="bio">${esc(u.bio)}</p>` : mine ? '<p class="bio faint">No bio yet.</p>' : ''}
         <p class="stats"><b>${u.posts}</b> picture${u.posts === 1 ? '' : 's'} <span class="faint">·</span> <b id="nfol">${u.followers}</b> follower${u.followers === 1 ? '' : 's'} <span class="faint">·</span> <b>${u.following}</b> following <span class="faint">·</span> <b>${u.likes}</b> like${u.likes === 1 ? '' : 's'}</p>
         ${mine ? '<p class="pacts"><button class="pill ghost" id="edit">Edit profile</button><a class="link" href="/pfp">Profile picture</a><a class="link" href="/settings">Settings</a></p>' : '<p class="pacts"><button class="pill" id="fol" hidden>Follow</button></p>'}
@@ -402,7 +402,7 @@ async function route() {
   else if (path === '/terms') Acct.terms(ctx);
   else if (path === '/explore') location.replace('/develop#explore');
   else if (path === '/pfp') await pfp(view, toast);
-  else view.innerHTML = '<div class="empty"><p>Nothing here.</p><a class="link" href="/">Home</a></div>';
+  else { document.title = 'Not found · Roman'; view.className = 'page narrow'; view.innerHTML = '<div class="empty"><h1>Nothing at this address</h1><p class="dim">The link may be old, or the picture was deleted.</p><p><a class="pill" href="/">Home</a> <a class="link" href="/top">Gallery</a></p></div>'; }
 }
 
 // same-origin links route in the page; the editor and files load normally
