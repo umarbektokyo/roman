@@ -1,6 +1,7 @@
 // @ts-check
-// The site around the editor: home (a lander when logged out, the feed when
-// logged in), the gallery, one picture, profiles, join/log in, settings.
+// The site around the editor. Home is the feed of what people made (search,
+// sorts, filters, quick like and remix); then one picture, profiles,
+// activity, join/log in, settings.
 import { avatar } from './avatar.js';
 import { hueRGB } from './gl.js';
 import { applyBrand } from './brand.js';
@@ -72,7 +73,7 @@ async function whoami() {
 function renderWho() {
   const w = $('#who');
   if (me) w.innerHTML = `<a class="bell" href="/activity" title="Activity" aria-label="Activity${me.unread ? `, ${me.unread} new` : ''}"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>${me.unread ? '<i class="dot"></i>' : ''}</a><a class="pill" href="/develop">Develop</a><a class="me" href="/u/${esc(me.handle)}" title="Your profile">${avatar(me.handle, 30)}</a>`;
-  else w.innerHTML = `<a class="link" href="/login">Log in</a><a class="pill" href="/join">Join</a>`;
+  else w.innerHTML = `<a class="link hide-s" href="/develop">Develop</a><a class="link" href="/login">Log in</a><a class="pill" href="/join">Join</a>`;
 }
 
 /** @param {number} h hue in degrees, < 0 = white */
@@ -80,17 +81,18 @@ const hueCSS = (h) => `rgb(${hueRGB(h).map((v) => Math.round(70 + v * 185)).join
 
 // ---------- pieces ----------------------------------------------------------------
 
-/** @param {any} p */
+/** A picture on the wall: the image leads; like and remix sit on it. @param {any} p */
 function card(p) {
-  const ratio = p.h && p.w ? (p.h / p.w) * 100 : 100;
+  const r = Math.min(Math.max(p.h && p.w ? (p.h / p.w) * 100 : 100, 40), 180).toFixed(1);
   const where = p.label ? 'Simulated' : p.datasetTitle || '';
-  return `<a class="card" href="/p/${p.id}" data-id="${p.id}" data-r="${Math.min(Math.max(ratio, 40), 180).toFixed(1)}">
-    <span class="ph" style="padding-top:${Math.min(Math.max(ratio, 40), 180).toFixed(1)}%"><img src="${p.thumb}" alt="${esc(p.title)}" loading="lazy" decoding="async"></span>
-    <span class="meta"><span class="t">${esc(p.title || 'Untitled')}</span>
-      ${where ? `<span class="tg">${esc(where)}</span>` : ''}
-      <span class="by">${avatar(p.author, 18)}${esc(p.author)}</span>
-      <span class="n">${heart}${p.likes}</span></span>
-  </a>`;
+  return `<article class="card" data-id="${p.id}" data-r="${r}">
+    <a class="ph" href="/p/${p.id}" style="padding-top:${r}%"><img src="${p.thumb}" alt="${esc(p.title || 'Untitled')}" loading="lazy" decoding="async"></a>
+    <button class="qlike" aria-pressed="${!!p.liked}" aria-label="Like" title="Like">${heart}<span>${p.likes || ''}</span></button>
+    <a class="qremix" href="${esc(remixURL(p))}" title="Open this recipe in the editor">Remix</a>
+    <div class="meta"><a class="t" href="/p/${p.id}">${esc(p.title || 'Untitled')}</a>
+      <a class="by" href="/u/${esc(p.author)}">${avatar(p.author, 18)}<span>${esc(p.author)}</span></a>
+      ${where ? `<span class="tg">${esc(where)}</span>` : ''}</div>
+  </article>`;
 }
 
 /**
@@ -98,7 +100,7 @@ function card(p) {
  * to the shortest column) and loads more as you reach the end.
  * @param {string} url @param {HTMLElement} box @param {string} emptyHTML
  */
-async function wall(url, box, emptyHTML) {
+async function wall(url, box, emptyHTML, skip = '') {
   let offset = 0, busy = false;
   const grid = document.createElement('div');
   grid.className = 'wall';
@@ -112,7 +114,7 @@ async function wall(url, box, emptyHTML) {
   let cols = 0;
   const layout = (/** @type {boolean} */ all) => {
     const w = grid.clientWidth || innerWidth;
-    const n = w < 560 ? 2 : Math.max(2, Math.min(4, Math.floor((w + 12) / 292)));
+    const n = w < 560 ? 2 : Math.max(2, Math.min(6, Math.floor((w + 12) / 250)));
     if (all || n !== cols) { cols = n; grid.style.setProperty('--n', String(n)); grid.innerHTML = Array.from({ length: n }, () => '<div class="col"></div>').join(''); }
     const colEls = /** @type {HTMLElement[]} */ ([...grid.children]);
     const h = colEls.map((c) => [...c.children].reduce((a, el) => a + +(/** @type {any} */ (el).dataset.r) + 14, 0));
@@ -130,8 +132,8 @@ async function wall(url, box, emptyHTML) {
       const sep = url.includes('?') ? '&' : '?';
       const j = await api(`${url}${sep}offset=${offset}&limit=24`);
       const posts = j.posts || [];
-      if (!offset && !posts.length) { box.innerHTML = emptyHTML; offset = -1; return j; }
-      for (const p of posts) { cards.push(card(p)); ratios.push(p.h && p.w ? Math.min(Math.max((p.h / p.w) * 100, 40), 180) : 100); }
+      if (!offset && !posts.filter((/** @type {any} */ p) => p.id !== skip).length) { box.innerHTML = emptyHTML; offset = -1; return j; }
+      for (const p of posts) { if (p.id === skip) continue; cards.push(card(p)); ratios.push(p.h && p.w ? Math.min(Math.max((p.h / p.w) * 100, 40), 180) : 100); }
       layout(false);
       offset = j.next;
       more.hidden = j.next < 0;
@@ -149,7 +151,7 @@ async function wall(url, box, emptyHTML) {
 
 /** Chips that filter the gallery by what was photographed. @param {any[]} targets @param {string} cur */
 function targetChips(targets, cur) {
-  if (!targets || targets.length < 2) return '';
+  if (!targets || (targets.length < 2 && !cur)) return '';
   const q = new URLSearchParams(location.search);
   const href = (/** @type {string} */ id) => { const u = new URLSearchParams(q); if (id) u.set('target', id); else u.delete('target'); const s = u.toString(); return location.pathname + (s ? '?' + s.replace(/=(&|$)/g, '$1') : ''); };
   const all = targets.reduce((a, t) => a + t.n, 0);
@@ -160,58 +162,52 @@ function targetChips(targets, cur) {
 
 /** @param {'new'|'top'|'following'} cur */
 function tabs(cur) {
-  const t = me ? [['new', '/', 'For you'], ['following', '/following', 'Following'], ['top', '/top', 'Top']] : [['new', '/top?new', 'New'], ['top', '/top', 'Top']];
+  const keep = new URLSearchParams(location.search);
+  keep.delete('sort');
+  const q = (/** @type {string} */ sort) => { const u = new URLSearchParams(keep); if (sort) u.set('sort', sort); const t = u.toString(); return t ? '?' + t : ''; };
+  const t = [['top', '/' + q(''), 'Top'], ['new', '/' + q('new'), 'New']];
+  if (me) t.push(['following', '/following', 'Following']);
   return `<nav class="tabs" aria-label="Sort">${t.map(([k, href, label]) => `<a href="${href}" ${cur === k ? 'aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
 }
 
 // ---------- views ----------------------------------------------------------------
 
-async function lander() {
-  document.title = "Roman · develop the telescope's first pictures";
-  view.className = 'lander';
-  view.innerHTML = `
-  <section class="hero">
-    <div class="hero-img" id="heroImg"></div>
-    <div class="hero-text">
+/** First visit: one line on what this is, above the pictures. Hidden for good once closed. */
+function intro() {
+  if (me || localStorage.getItem('roman.intro') === 'off') return '';
+  return `<section class="intro" id="intro" aria-label="What this is">
+    <a class="intro-img" href="/develop#d=roman-orion&g=083m06x57y60" aria-label="Develop the Trapezium yourself"><img src="/hero-orion.jpg" alt="" decoding="async"></a>
+    <div class="intro-text">
       <p class="kicker">NASA's Nancy Grace Roman Space Telescope</p>
-      <h1>Develop Roman's<br>first pictures.</h1>
-      <p class="lede">Real data from NASA's newest space telescope, straight from the archive. Pick a patch of sky, turn its infrared light into color, and share what you make.</p>
-      <p class="cta"><a class="pill big" href="/develop">Start developing</a><a class="link" href="#made">See what people made</a></p>
-      <p class="hero-credit" id="heroCredit"></p>
+      <h1>Real pictures from a brand-new telescope, developed by people here.</h1>
+      <p class="dim">Roman sees in infrared, so there is no true color. Pick a patch of sky, decide which light becomes which color, and share it. Or press Remix on any picture below to start from someone's recipe.</p>
+      <p class="cta"><a class="pill" href="/develop">Start developing</a><a class="link" href="/about">How it works</a></p>
     </div>
-  </section>
-  <section class="steps" aria-label="How it works">
-    <div><h3><span class="step">01</span>Pick a patch of sky</h3><p>Roman has already looked at the Orion Nebula, the Large Magellanic Cloud, the heart of the Milky Way and more. Choose a place on the sky map.</p></div>
-    <div><h3><span class="step">02</span>Develop it</h3><p>The telescope sees in infrared, so there is no "true" color. You decide which light becomes which color, how bright, how soft.</p></div>
-    <div><h3><span class="step">03</span>Share it</h3><p>Post it to the gallery, download it full size, or remix someone else's picture.</p></div>
-  </section>
-  <section class="made" id="made"><h2 class="sec">Made by people</h2><div id="landerWall"></div>
-    <p class="center"><a class="link" href="/top">Open the gallery →</a></p></section>`;
-  // the hero is always a real Roman frame; the wall below shows what people made
-  const img = new Image();
-  img.alt = 'The Trapezium in the Orion Nebula, seen by the Roman Space Telescope';
-  img.onload = () => { $('#heroImg')?.append(img); requestAnimationFrame(() => img.classList.add('in')); };
-  img.src = '/hero-orion.jpg';
-  $('#heroCredit').innerHTML = 'The Trapezium, Orion Nebula. Roman WFI, five infrared filters, developed here with the default recipe. NASA, STScI. <a href="/develop#d=roman-orion&g=083m06x57y60">Develop it yourself →</a>';
-  await wall('/api/feed?sort=top', $('#landerWall'),
-    '<p class="empty">Nothing here yet. <a class="link" href="/develop">Be the first →</a></p>').catch(() => null);
+    <button class="link close" id="introClose" aria-label="Hide this">Hide</button>
+  </section>`;
 }
 
-/** @param {'new'|'top'|'following'} sort */
-async function feed(sort) {
-  document.title = sort === 'top' ? 'Gallery · Roman' : 'Roman';
-  view.className = 'page';
-  const head = sort === 'top' ? 'Gallery' : sort === 'following' ? 'Following' : me ? `Hi, ${esc(me.name || '@' + me.handle)}` : 'New pictures';
-  view.innerHTML = `<div class="head"><h1>${head}</h1>${tabs(sort)}</div><div id="chips"></div><div id="w"></div>`;
-  const empty = sort === 'following'
-    ? '<div class="empty"><p>Pictures from people you follow show up here.</p><a class="link" href="/top">Find people in the gallery →</a></div>'
-    : '<div class="empty"><p>No pictures yet.</p><a class="pill" href="/develop">Develop the first one</a></div>';
-  const target = new URLSearchParams(location.search).get('target') || '';
+/** Home: the feed of what people made. @param {'new'|'top'|'following'} sort */
+async function home(sort) {
+  const sp = new URLSearchParams(location.search);
+  const qtext = (sp.get('q') || '').trim();
+  const target = sp.get('target') || '';
+  document.title = qtext ? `“${qtext}” · Roman` : sort === 'following' ? 'Following · Roman' : "Roman · pictures from NASA's newest telescope";
+  view.className = 'page home';
+  const head = qtext ? `<h1 class="results">Pictures matching “${esc(qtext)}” <a class="link small" href="/">Clear</a></h1>` : '';
+  view.innerHTML = `${intro()}${head}<div class="feedbar">${tabs(sort)}<div id="chips" class="chiprow"></div></div><div id="w"></div>`;
+  if ($('#introClose')) $('#introClose').onclick = () => { localStorage.setItem('roman.intro', 'off'); $('#intro').remove(); };
+  const empty = qtext
+    ? `<div class="empty"><p>Nothing matches “${esc(qtext)}”.</p><a class="link" href="/">See every picture</a></div>`
+    : sort === 'following'
+      ? '<div class="empty"><p>Pictures from people you follow show up here.</p><a class="link" href="/">Find people to follow →</a></div>'
+      : '<div class="empty"><p>No pictures yet.</p><a class="pill" href="/develop">Develop the first one</a></div>';
   const q = new URLSearchParams();
-  if (sort !== 'new') q.set('sort', sort);
+  q.set('sort', sort);
   if (target) q.set('target', target);
-  const j = await wall('/api/feed' + (q.toString() ? '?' + q : ''), $('#w'), empty);
-  $('#chips').innerHTML = targetChips(j?.targets, target);
+  if (qtext) q.set('q', qtext);
+  const j = await wall('/api/feed?' + q, $('#w'), empty);
+  if ($('#chips')) $('#chips').innerHTML = targetChips(j?.targets, target);
 }
 
 /** @param {string} id */
@@ -219,7 +215,7 @@ async function postView(id) {
   view.className = 'page';
   let j;
   try { j = await api('/api/posts/' + id); } catch (e) {
-    view.innerHTML = `<div class="empty"><p>${/** @type {any} */ (e).status === 404 ? 'This picture was deleted, or never existed.' : 'Could not load this picture.'}</p><a class="link" href="/top">Go to the gallery</a></div>`;
+    view.innerHTML = `<div class="empty"><p>${/** @type {any} */ (e).status === 404 ? 'This picture was deleted, or never existed.' : 'Could not load this picture.'}</p><a class="link" href="/">Back to the feed</a></div>`;
     return;
   }
   const p = j.post;
@@ -255,7 +251,7 @@ async function postView(id) {
       </section>
       ${!p.mine ? '<p class="fine"><button class="link faint small" id="rep">Report this picture</button></p>' : ''}
     </aside></article>
-    <section id="remixes"></section>`;
+    <section id="remixes"></section><section id="more"></section>`;
   $('#like').onclick = () => like(p);
   $('#share').onclick = async () => {
     const url = location.origin + '/p/' + p.id;
@@ -279,7 +275,17 @@ async function postView(id) {
   comments(p);
   if ($('#rep')) $('#rep').onclick = () => Acct.report(ctx, 'post', p.id);
   if ($('#fol')) followButton($('#fol'), p.author);
-  if (j.remixes?.length) $('#remixes').innerHTML = '<h2 class="sec">Remixes</h2><div class="wall">' + j.remixes.map(card).join('') + '</div>';
+  if (j.remixes?.length) {
+    $('#remixes').innerHTML = '<h2 class="sec">Remixes</h2><div id="rw"></div>';
+    const rw = document.createElement('div');
+    rw.className = 'wall';
+    rw.style.setProperty('--n', String(Math.min(j.remixes.length, innerWidth < 560 ? 2 : 5)));
+    rw.innerHTML = j.remixes.map((/** @type {any} */ r) => `<div class="col">${card(r)}</div>`).join('');
+    $('#rw').replaceWith(rw);
+  }
+  const key = p.label ? 'sim' : p.dataset;
+  $('#more').innerHTML = `<h2 class="sec">More of ${esc(p.label ? 'simulated skies' : p.datasetTitle || 'this')}</h2><div id="mw"></div>`;
+  wall('/api/feed?sort=top&target=' + encodeURIComponent(key), $('#mw'), '<p class="dim">Nothing else here yet. <a class="link" href="/">Back to the feed</a></p>', p.id).catch(() => null);
 }
 
 
@@ -370,7 +376,7 @@ async function profile(handle) {
       ? '<div class="empty"><p>Your pictures will show up here.</p><a class="pill" href="/develop#explore">Develop your first one</a></div>'
       : '<p class="empty">No pictures yet.</p>');
   } catch {
-    view.innerHTML = '<div class="empty"><p>No one here goes by that name.</p><a class="link" href="/top">Go to the gallery</a></div>';
+    view.innerHTML = '<div class="empty"><p>No one here goes by that name.</p><a class="link" href="/">Back to the feed</a></div>';
     return;
   }
   const u = j.user;
@@ -429,14 +435,12 @@ async function route() {
   if (path === '/' && /[#&]d=/.test(location.hash)) { location.replace('/develop' + location.hash); return; } // old editor links
   await whoami();
   renderWho();
-  document.querySelectorAll('[data-nav]').forEach((a) => {
-    if (path === '/top' && a.getAttribute('data-nav') === 'top') a.setAttribute('aria-current', 'page');
-    else a.removeAttribute('aria-current');
-  });
+  const sb = /** @type {HTMLInputElement} */ ($('#search'));
+  if (document.activeElement !== sb) sb.value = path === '/' ? new URLSearchParams(location.search).get('q') || '' : '';
   let m;
-  if (path === '/') await (me ? feed('new') : lander());
-  else if (path === '/top') await feed(location.search.includes('new') ? 'new' : 'top');
-  else if (path === '/following') await (me ? feed('following') : (nav('/login?next=/following'), null));
+  const sort = new URLSearchParams(location.search).get('sort') === 'new' || location.search === '?new' ? 'new' : 'top';
+  if (path === '/' || path === '/top') await home(sort);
+  else if (path === '/following') await (me ? home('following') : (nav('/login?next=/following'), null));
   else if (path === '/activity') await activity();
   else if ((m = path.match(/^\/p\/([a-z2-9]+)$/))) await postView(m[1]);
   else if ((m = path.match(/^\/u\/([a-z0-9_]+)$/))) await profile(m[1]);
@@ -450,7 +454,7 @@ async function route() {
   else if (path === '/terms') Acct.terms(ctx);
   else if (path === '/explore') location.replace('/develop#explore');
   else if (path === '/pfp') await pfp(view, toast);
-  else { document.title = 'Not found · Roman'; view.className = 'page narrow'; view.innerHTML = '<div class="empty"><h1>Nothing at this address</h1><p class="dim">The link may be old, or the picture was deleted.</p><p><a class="pill" href="/">Home</a> <a class="link" href="/top">Gallery</a></p></div>'; }
+  else { document.title = 'Not found · Roman'; view.className = 'page narrow'; view.innerHTML = '<div class="empty"><h1>Nothing at this address</h1><p class="dim">The link may be old, or the picture was deleted.</p><p><a class="pill" href="/">Home</a> <a class="link" href="/">See the feed</a></p></div>'; }
 }
 
 // same-origin links route in the page; the editor and files load normally
@@ -465,22 +469,53 @@ document.addEventListener('click', (e) => {
 });
 addEventListener('popstate', route);
 
+// wall pictures fade in once loaded (or show at once if they fail)
+const shown = (/** @type {Event} */ e) => { const t = /** @type {HTMLElement} */ (e.target); if (t.tagName === 'IMG' && t.closest('.ph')) t.classList.add('in'); };
+document.addEventListener('load', shown, true);
+document.addEventListener('error', shown, true);
+
+// quick like on a card
+document.addEventListener('click', async (e) => {
+  const b = /** @type {HTMLElement} */ (e.target).closest('.qlike');
+  if (!b) return;
+  e.preventDefault();
+  if (!me) { nav('/join?next=' + encodeURIComponent(location.pathname + location.search)); return; }
+  const id = /** @type {HTMLElement} */ (b.closest('.card')).dataset.id;
+  const on = b.getAttribute('aria-pressed') !== 'true';
+  try {
+    const j = await api(`/api/posts/${id}/like`, { on });
+    document.querySelectorAll(`.card[data-id="${id}"] .qlike`).forEach((x) => {
+      x.setAttribute('aria-pressed', String(j.post.liked));
+      /** @type {HTMLElement} */ (x.querySelector('span')).textContent = j.post.likes || '';
+    });
+  } catch (err) { toast(/** @type {Error} */ (err).message); }
+});
+
+$('#searchForm').onsubmit = (/** @type {Event} */ e) => {
+  e.preventDefault();
+  const v = /** @type {HTMLInputElement} */ ($('#search')).value.trim();
+  /** @type {HTMLInputElement} */ ($('#search')).blur();
+  nav(v ? '/?q=' + encodeURIComponent(v) : '/');
+};
+
 addEventListener('keydown', (e) => {
   const t = /** @type {HTMLElement} */ (e.target);
-  if (t.matches('input, textarea, select') || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (t.matches('input, textarea, select')) { if (e.key === 'Escape') t.blur(); return; }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === 'Escape') {
     if (!$('#keys').hidden) $('#keys').hidden = true;
     else if (location.pathname.startsWith('/p/')) { if (history.length > 1) history.back(); else nav('/'); }
     return;
   }
   if (e.key === '?') { $('#keys').hidden = !$('#keys').hidden; return; }
+  if (e.key === '/') { e.preventDefault(); $('#search').focus(); return; }
   const k = e.key.toLowerCase();
   if (k === 'd') location.href = '/develop';
-  else if (k === 'g') nav('/top');
+  else if (k === 'g') nav('/');
   else if (k === 'l' && $('#like')) $('#like').click();
   else if (k === 'r' && $('#remix')) location.href = $('#remix').href;
   else if (k === 'j' || k === 'k') {
-    const cards = [...document.querySelectorAll('.card')];
+    const cards = [...document.querySelectorAll('.card .ph')];
     if (!cards.length) return;
     const i = cards.indexOf(/** @type {Element} */ (document.activeElement));
     const n = /** @type {HTMLElement} */ (cards[Math.max(0, Math.min(cards.length - 1, i + (k === 'j' ? 1 : -1)))]);
@@ -495,7 +530,7 @@ $('[data-close]').onclick = () => { $('#keys').hidden = true; };
 const refresh = () => {
   if (document.visibilityState !== 'visible' || Date.now() - lastLoad < 55000) return;
   const p = location.pathname;
-  if ((p === '/' && me) || p === '/top' || p === '/following' || p === '/activity' || p.startsWith('/u/')) { me = undefined; route(); }
+  if (p === '/' || p === '/top' || p === '/following' || p === '/activity' || p.startsWith('/u/')) { me = undefined; route(); }
 };
 setInterval(refresh, 60000);
 addEventListener('focus', refresh);

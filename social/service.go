@@ -569,6 +569,23 @@ func (s *Service) feed(w http.ResponseWriter, r *http.Request) {
 	}
 	list := []*Post{}
 	target := q.Get("target") // a dataset id, or "sim" for every simulated one
+	// search: every word must appear in the title, author, target or place
+	words := strings.Fields(strings.ToLower(q.Get("q")))
+	matches := func(p *Post) bool {
+		if len(words) == 0 {
+			return true
+		}
+		hay := strings.ToLower(p.Title + " " + p.DatasetTitle + " " + p.RegionName)
+		if u := s.st.userByID(p.UserID); u != nil {
+			hay += " " + u.Handle + " " + strings.ToLower(u.Name)
+		}
+		for _, w := range words {
+			if !strings.Contains(hay, strings.TrimPrefix(w, "@")) {
+				return false
+			}
+		}
+		return true
+	}
 	type facet struct {
 		ID    string `json:"id"`
 		Title string `json:"title"`
@@ -579,7 +596,7 @@ func (s *Service) feed(w http.ResponseWriter, r *http.Request) {
 		if following && !s.follows(s.st.userByID(me.ID), p.UserID) {
 			continue
 		}
-		if p.Deleted || (uid != "" && p.UserID != uid) {
+		if p.Deleted || (uid != "" && p.UserID != uid) || !matches(p) {
 			continue
 		}
 		key, title := p.Dataset, p.DatasetTitle

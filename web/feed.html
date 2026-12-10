@@ -16,11 +16,7 @@
 <body>
 <header class="bar" id="bar">
   <a class="brand" href="/" aria-label="Roman, home"><img src="/icon.svg" alt="" width="26" height="26"><span>Roman</span></a>
-  <nav class="nav" aria-label="Sections">
-    <a href="/explore" data-nav="explore">Explore</a>
-    <a href="/top" data-nav="top">Gallery</a>
-  </nav>
-  <span class="spacer"></span>
+  <form class="search" id="searchForm" role="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg><input id="search" type="search" placeholder="Search pictures, people, places" aria-label="Search pictures" autocomplete="off" enterkeyhint="search"></form>
   <span id="who" class="who"></span>
 </header>
 <main id="view" aria-live="polite"></main>
@@ -35,7 +31,8 @@
     <dt>L</dt><dd>Like</dd>
     <dt>R</dt><dd>Remix in the editor</dd>
     <dt>D</dt><dd>Develop your own</dd>
-    <dt>G</dt><dd>Gallery</dd>
+    <dt>/</dt><dd>Search</dd>
+    <dt>G</dt><dd>Home feed</dd>
     <dt>Esc</dt><dd>Back</dd>
   </dl>
 </div>

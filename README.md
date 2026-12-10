@@ -8,7 +8,7 @@ The site: `/` is a short intro for visitors and the newest pictures for people w
 
 - **Guided** mode: a light pad (exposure up/down, contrast left/right), a spectrum ribbon where each filter is a draggable color node, moods, hue shift, chroma, highlights, shadows, noise, sharpen, star removal, sky level, warmth and vignette. A crop frame (1:1, 4:5, 3:2, 16:9, phone) fills itself with the picture and shows thirds lines. "surprise" picks a palette; hold `\` to compare with auto. Point at any control and a one-line caption says what it does.
 - **Geek** mode shows the real pipeline as equations, in order. Click a line to switch that stage off. It also has histograms with draggable black/white points, the stretch curve, numeric inputs for every parameter, and raw/calibrated values with RA/Dec under the cursor.
-- **Gallery**: post a picture with a handle and password, like and remix other people's, open a picture by its link (`/p/<id>`) as a print on a wall, then "edit this" to open the recipe in the editor.
+- **Feed** (the home page): a picture-first wall of what people made, sorted by top, new or people you follow, filtered by target and searchable by title, author or place. Like or remix straight from the wall; open a picture (`/p/<id>`) for comments, its recipe, its remixes and more of the same target. Remix opens the exact recipe in the editor.
 - **Export**: full resolution, 16-bit PNG, optionally on an information plate (night strip, paper print, or a spec sheet with the data and the math). The picture's pixels are never changed; the plate is added around them.
 
 The data is **real Roman commissioning data** from MAST: Orion, the Large Magellanic Cloud, the Galactic bulge, M13 and three deep fields, all public with no proprietary period. Listing what exists needs nothing; downloading works anonymously (`MAST_TOKEN` is only needed for proprietary data). `DEMO=1` adds the synthetic and simulated (OpenUniverse 2024) datasets for trying the UI offline. Those are always labeled, in the UI, the gallery and every export.
@@ -94,7 +94,7 @@ Export and gallery posts: the same recipe runs through core/pipeline.Render on t
 | `GET /api/pixel/{key}?x=&y=` | raw and calibrated values per filter, RA/Dec |
 | `POST /api/export/{key}?bits=16\|8` | body: recipe JSON → PNG. `?plate=1`: body `{params, plate (PNG, base64), x, y, style}` mounts the image on the plate. `?max=N` shrinks (previews). |
 | `GET /api/me` · `POST /api/signup\|login\|logout\|password\|profile` | account; `profile` sets `{name, bio}` |
-| `GET /api/feed?sort=new\|top&user=&target=&offset=&limit=` | gallery, `{posts, next, targets}`; `target` is a dataset id or `sim`, `targets` counts posts per target |
+| `GET /api/feed?sort=new\|top\|following&user=&target=&q=&offset=&limit=` | the feed, `{posts, next, targets}`; `target` is a dataset id or `sim`, `q` keeps posts whose title, author, target or place contain every word, `targets` counts the matching posts per target |
 | `GET /api/sky/{dataset}` | newest post and post count per region |
 | `GET /api/posts/{id}` · `POST /api/posts` · `DELETE /api/posts/{id}` · `POST /api/posts/{id}/restore\|like` | posts |
 | `GET /img/{id}.jpg` · `/img/{id}.t.jpg` | post image (1600 px) and thumbnail (640 px) |

@@ -320,3 +320,21 @@ func TestCommentsFollowsActivity(t *testing.T) {
 		t.Errorf("undo did not restore the comment")
 	}
 }
+
+func TestFeedSearch(t *testing.T) {
+	_, ts := setup(t)
+	a := newClient(t, ts)
+	a.do("POST", "/api/signup", `{"handle":"ann","password":"correct horse","adult":true,"terms":true}`, true)
+	a.do("POST", "/api/posts", `{"key":"k1","params":{},"title":"Blue curtain"}`, true)
+	a.do("POST", "/api/posts", `{"key":"k1","params":{},"title":"Red dust"}`, true)
+	for q, want := range map[string]int{"": 2, "blue": 1, "BLUE curtain": 1, "@ann": 2, "deep field": 2, "blue dust": 0, "nothing": 0} {
+		_, m := a.do("GET", "/api/feed?q="+strings.ReplaceAll(q, " ", "+"), "", false)
+		ps, ok := m["posts"].([]any)
+		if !ok || len(ps) != want {
+			t.Errorf("q=%q: %d posts, want %d (%v)", q, len(ps), want, m["posts"])
+		}
+		if _, ok := m["targets"].([]any); !ok {
+			t.Errorf("q=%q: targets is not a list: %v", q, m["targets"])
+		}
+	}
+}
