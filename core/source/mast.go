@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -32,10 +33,18 @@ type MAST struct {
 	Token  func() string
 	API    string // default https://mast.stsci.edu
 
-	mu     sync.Mutex
-	index  map[string]*mastIndex // by proposal
-	loadMu sync.Mutex            // one download at a time
+	mu    sync.Mutex
+	index map[string]*mastIndex // by proposal
+
+	// Downloads are limited (each cell is 0.5 to 0.8 GB in memory while it
+	// arrives); cells already on disk never wait behind them.
+	dlOnce sync.Once
+	dl     chan struct{}
+	fileMu sync.Map // product name → *sync.Mutex: one download per file
 }
+
+// maxDownloads is how many cells may download from MAST at the same time.
+const maxDownloads = 2
 
 // mastProgram is one curated commissioning program. Titles say what is in
 // the picture; the official title is kept in the description.
@@ -409,8 +418,20 @@ func (m *MAST) Fetch(ctx context.Context, id, regionID string, p Progress) (*Fra
 	if c == nil || len(c.Filters) < minFilters {
 		return nil, ErrNotFound
 	}
-	m.loadMu.Lock()
-	defer m.loadMu.Unlock()
+	if !m.cached(c) {
+		m.dlOnce.Do(func() { m.dl = make(chan struct{}, maxDownloads) })
+		select {
+		case m.dl <- struct{}{}:
+		default:
+			p(0, "waiting for another download to finish")
+			select {
+			case m.dl <- struct{}{}:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		defer func() { <-m.dl }()
+	}
 	fr := &Frame{Dataset: m.dataset(prog, ix),
 		Region: Region{ID: c.ID, Name: cellName(c.ID), Filters: c.Filters, Sky: c.Sky, Box: [4]float64{0, 0, 1, 1}}}
 	// all filters download at once: the wait is one file, not five in a row
@@ -523,7 +544,16 @@ type RemoteFile struct {
 	pages   map[int64][]byte
 	Fetched int64 // bytes downloaded
 	OnRead  func(fetched int64)
+	mu      sync.Mutex // url, Fetched and OnRead, for parallel range reads
 }
+
+// Big reads are split into chunks fetched side by side: one stream from
+// the archive's S3 runs at a few MB/s, several run at several times that,
+// and progress moves chunk by chunk instead of once at the end.
+const (
+	remoteChunk    = 8 << 20
+	remoteParallel = 6
+)
 
 const remotePage = 1 << 20
 
@@ -546,9 +576,38 @@ func (m *MAST) OpenRemote(ctx context.Context, name string) (*RemoteFile, error)
 	return rf, nil
 }
 
+// get reads one byte range. A stalled read gives up after rangeTimeout and
+// is tried again, so one hung connection cannot hold up a download for long.
 func (rf *RemoteFile) get(from, to int64) ([]byte, int64, error) {
+	var err error
+	for try := 0; try < 3; try++ {
+		var b []byte
+		var total int64
+		if b, total, err = rf.getOnce(from, to); err == nil {
+			return b, total, nil
+		}
+		if !errors.Is(err, context.DeadlineExceeded) && !isNetErr(err) {
+			return nil, 0, err
+		}
+	}
+	return nil, 0, err
+}
+
+const rangeTimeout = 2 * time.Minute
+
+func isNetErr(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+func (rf *RemoteFile) getOnce(from, to int64) ([]byte, int64, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), rangeTimeout)
+	defer cancel()
 	for attempt := 0; attempt < 2; attempt++ {
-		req, _ := http.NewRequest("GET", rf.url, nil)
+		rf.mu.Lock()
+		u := rf.url
+		rf.mu.Unlock()
+		req, _ := http.NewRequestWithContext(ctx, "GET", u, nil)
 		// MAST's S3 links spell out ":443"; the signature covers the host
 		// without it, and Go would send the port in Host (SignatureDoesNotMatch).
 		if req.URL.Port() == "443" {
@@ -562,9 +621,13 @@ func (rf *RemoteFile) get(from, to int64) ([]byte, int64, error) {
 		}
 		if (resp.StatusCode == 403 || resp.StatusCode == 400) && attempt == 0 {
 			resp.Body.Close()
-			if rf.url, err = rf.resolve(); err != nil { // the signed URL expired
+			nu, err := rf.resolve() // the signed URL expired
+			if err != nil {
 				return nil, 0, err
 			}
+			rf.mu.Lock()
+			rf.url = nu
+			rf.mu.Unlock()
 			continue
 		}
 		if resp.StatusCode != 206 {
@@ -582,13 +645,53 @@ func (rf *RemoteFile) get(from, to int64) ([]byte, int64, error) {
 				total, _ = strconv.ParseInt(cr[i+1:], 10, 64)
 			}
 		}
+		rf.mu.Lock()
 		rf.Fetched += int64(len(body))
 		if rf.OnRead != nil {
 			rf.OnRead(rf.Fetched)
 		}
+		rf.mu.Unlock()
 		return body, total, nil
 	}
 	return nil, 0, errors.New("range read failed")
+}
+
+// getParallel fills p with the bytes at off, in chunks fetched side by side.
+func (rf *RemoteFile) getParallel(p []byte, off int64) error {
+	type piece struct{ at, n int }
+	work := make(chan piece)
+	errs := make(chan error, remoteParallel)
+	var wg sync.WaitGroup
+	for range remoteParallel {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for pc := range work {
+				b, _, err := rf.get(off+int64(pc.at), off+int64(pc.at+pc.n)-1)
+				if err == nil && len(b) != pc.n {
+					err = fmt.Errorf("range read: got %d bytes, want %d", len(b), pc.n)
+				}
+				if err != nil {
+					errs <- err
+					for range work { // drain, so the sender can finish
+					}
+					return
+				}
+				copy(p[pc.at:], b)
+			}
+		}()
+	}
+	for at := 0; at < len(p); at += remoteChunk {
+		work <- piece{at, min(remoteChunk, len(p)-at)}
+	}
+	close(work)
+	wg.Wait()
+	select {
+	case err := <-errs:
+		return err
+	default:
+		return nil
+	}
 }
 
 // ReadAt implements io.ReaderAt. Small reads go through 1 MB cached pages;
@@ -599,11 +702,10 @@ func (rf *RemoteFile) ReadAt(p []byte, off int64) (int, error) {
 	}
 	end := min(off+int64(len(p)), rf.Size)
 	if end-off > 4*remotePage {
-		b, _, err := rf.get(off, end-1)
-		if err != nil {
+		n := int(end - off)
+		if err := rf.getParallel(p[:n], off); err != nil {
 			return 0, err
 		}
-		n := copy(p, b)
 		if n < len(p) {
 			return n, io.EOF
 		}

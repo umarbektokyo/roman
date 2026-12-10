@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/umarbektokyo/roman/core/asdf"
 	"github.com/umarbektokyo/roman/core/wcs"
@@ -30,11 +31,17 @@ func (m *MAST) cellPlane(ctx context.Context, product string, p Progress) (Chann
 	if mj, err := os.ReadFile(js); err == nil && json.Unmarshal(mj, &g) == nil {
 		if raw, err := os.ReadFile(bin); err == nil && len(raw) == g.W*g.H*4 {
 			p(1, "cached")
-			pix := make([]float32, g.W*g.H)
-			for i := range pix {
-				pix[i] = math.Float32frombits(binary.LittleEndian.Uint32(raw[i*4:]))
-			}
-			return Channel{Unit: g.Unit, Pix: pix}, g, nil
+			return Channel{Unit: g.Unit, Pix: decodeF32(raw)}, g, nil
+		}
+	}
+	// two jobs wanting the same file (a cell and a mosaic around it) share one download
+	mu, _ := m.fileMu.LoadOrStore(product, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	defer mu.(*sync.Mutex).Unlock()
+	if mj, err := os.ReadFile(js); err == nil && json.Unmarshal(mj, &g) == nil {
+		if raw, err := os.ReadFile(bin); err == nil && len(raw) == g.W*g.H*4 {
+			p(1, "cached")
+			return Channel{Unit: g.Unit, Pix: decodeF32(raw)}, g, nil
 		}
 	}
 	p(0, "asking MAST for "+product)
@@ -78,6 +85,14 @@ func (m *MAST) cellPlane(ctx context.Context, product string, p Progress) (Chann
 		return Channel{}, g, err
 	}
 	return Channel{Unit: g.Unit, Pix: pix}, g, nil
+}
+
+func decodeF32(raw []byte) []float32 {
+	pix := make([]float32, len(raw)/4)
+	for i := range pix {
+		pix[i] = math.Float32frombits(binary.LittleEndian.Uint32(raw[i*4:]))
+	}
+	return pix
 }
 
 // Paths inside a level-3 coadd, as seen in real files (MAST, program 1083,
