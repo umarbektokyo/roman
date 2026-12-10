@@ -326,6 +326,7 @@ a.text { text-decoration: none; }
 .skymap .ds:hover .dl { fill: var(--text); }
 .skymap .reg { cursor: pointer; outline: none; }
 .skymap .reg path { fill: rgba(255, 255, 255, 0.012); stroke: var(--hair-hi); stroke-width: 1; vector-effect: non-scaling-stroke; transition: fill var(--t-fast) var(--ease); }
+.skymap .reg.ready path { fill: rgba(255, 255, 255, 0.10); }
 .skymap .reg.has path { fill: var(--accent-soft); }
 .skymap .reg:hover path, .skymap .reg:focus-visible path { fill: rgba(255, 255, 255, 0.08); stroke: var(--text-dim); }
 .skymap .reg.sel path { stroke: var(--accent); stroke-width: 1.5; }
@@ -346,3 +347,7 @@ a.text { text-decoration: none; }
 
 input, textarea, select { border-radius: var(--r); }
 #loaderStage::first-letter { text-transform: uppercase; }
+.regions .ready { color: var(--text); }
+.regions .ready::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--text); vertical-align: 1px; }
+#dsDetail .wait { margin: var(--s2) 0 0; min-height: 1.4em; }
+#loaderHint { max-width: 340px; margin: var(--s3) auto 0; color: var(--text-dim); font-size: var(--fs-s); line-height: 1.5; text-align: center; grid-column: 1 / -1; }

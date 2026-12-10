@@ -83,17 +83,23 @@ const hueCSS = (h) => `rgb(${hueRGB(h).map((v) => Math.round(70 + v * 185)).join
 /** @param {any} p */
 function card(p) {
   const ratio = p.h && p.w ? (p.h / p.w) * 100 : 100;
-  return `<a class="card" href="/p/${p.id}" data-id="${p.id}">
+  const where = p.label ? 'Simulated' : p.datasetTitle || '';
+  return `<a class="card" href="/p/${p.id}" data-id="${p.id}" data-r="${Math.min(Math.max(ratio, 40), 180).toFixed(1)}">
     <span class="ph" style="padding-top:${Math.min(Math.max(ratio, 40), 180).toFixed(1)}%"><img src="${p.thumb}" alt="${esc(p.title)}" loading="lazy" decoding="async"></span>
     <span class="meta"><span class="t">${esc(p.title || 'Untitled')}</span>
+      ${where ? `<span class="tg">${esc(where)}</span>` : ''}
       <span class="by">${avatar(p.author, 18)}${esc(p.author)}</span>
       <span class="n">${heart}${p.likes}</span></span>
   </a>`;
 }
 
-/** A masonry wall with "Show more". @param {string} url @param {HTMLElement} box @param {string} emptyHTML */
+/**
+ * A masonry wall that keeps reading order across rows (the next picture goes
+ * to the shortest column) and loads more as you reach the end.
+ * @param {string} url @param {HTMLElement} box @param {string} emptyHTML
+ */
 async function wall(url, box, emptyHTML) {
-  let offset = 0;
+  let offset = 0, busy = false;
   const grid = document.createElement('div');
   grid.className = 'wall';
   const more = document.createElement('button');
@@ -101,18 +107,55 @@ async function wall(url, box, emptyHTML) {
   more.textContent = 'Show more';
   more.hidden = true;
   box.append(grid, more);
+  /** @type {string[]} */ const cards = [];
+  /** @type {number[]} */ const ratios = [];
+  let cols = 0;
+  const layout = (/** @type {boolean} */ all) => {
+    const w = grid.clientWidth || innerWidth;
+    const n = w < 560 ? 2 : Math.max(2, Math.min(4, Math.floor((w + 12) / 292)));
+    if (all || n !== cols) { cols = n; grid.style.setProperty('--n', String(n)); grid.innerHTML = Array.from({ length: n }, () => '<div class="col"></div>').join(''); }
+    const colEls = /** @type {HTMLElement[]} */ ([...grid.children]);
+    const h = colEls.map((c) => [...c.children].reduce((a, el) => a + +(/** @type {any} */ (el).dataset.r) + 14, 0));
+    const placed = colEls.reduce((a, c) => a + c.children.length, 0);
+    for (let i = placed; i < cards.length; i++) {
+      const k = h.indexOf(Math.min(...h));
+      colEls[k].insertAdjacentHTML('beforeend', cards[i]);
+      h[k] += ratios[i] + 14;
+    }
+  };
   const page = async () => {
-    const sep = url.includes('?') ? '&' : '?';
-    const j = await api(`${url}${sep}offset=${offset}&limit=24`);
-    const posts = j.posts || [];
-    if (!offset && !posts.length) box.innerHTML = emptyHTML;
-    else grid.insertAdjacentHTML('beforeend', posts.map(card).join(''));
-    offset = j.next;
-    more.hidden = j.next < 0;
-    return j;
+    if (busy || offset < 0) return null;
+    busy = true;
+    try {
+      const sep = url.includes('?') ? '&' : '?';
+      const j = await api(`${url}${sep}offset=${offset}&limit=24`);
+      const posts = j.posts || [];
+      if (!offset && !posts.length) { box.innerHTML = emptyHTML; offset = -1; return j; }
+      for (const p of posts) { cards.push(card(p)); ratios.push(p.h && p.w ? Math.min(Math.max((p.h / p.w) * 100, 40), 180) : 100); }
+      layout(false);
+      offset = j.next;
+      more.hidden = j.next < 0;
+      return j;
+    } finally { busy = false; }
   };
   more.onclick = page;
+  const io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) page(); }, { rootMargin: '600px' });
+  io.observe(more);
+  let t = 0;
+  const onResize = () => { clearTimeout(t); t = setTimeout(() => { if (!grid.isConnected) { removeEventListener('resize', onResize); io.disconnect(); return; } layout(true); }, 120); };
+  addEventListener('resize', onResize);
   return page();
+}
+
+/** Chips that filter the gallery by what was photographed. @param {any[]} targets @param {string} cur */
+function targetChips(targets, cur) {
+  if (!targets || targets.length < 2) return '';
+  const q = new URLSearchParams(location.search);
+  const href = (/** @type {string} */ id) => { const u = new URLSearchParams(q); if (id) u.set('target', id); else u.delete('target'); const s = u.toString(); return location.pathname + (s ? '?' + s.replace(/=(&|$)/g, '$1') : ''); };
+  const all = targets.reduce((a, t) => a + t.n, 0);
+  return `<nav class="chips" aria-label="What was photographed">
+    <a href="${href('')}" ${!cur ? 'aria-current="true"' : ''}>All <span class="num">${all}</span></a>
+    ${targets.map((t) => `<a href="${href(t.id)}" ${cur === t.id ? 'aria-current="true"' : ''}>${esc(t.title)} <span class="num">${t.n}</span></a>`).join('')}</nav>`;
 }
 
 /** @param {'new'|'top'|'following'} cur */
@@ -159,11 +202,16 @@ async function feed(sort) {
   document.title = sort === 'top' ? 'Gallery · Roman' : 'Roman';
   view.className = 'page';
   const head = sort === 'top' ? 'Gallery' : sort === 'following' ? 'Following' : me ? `Hi, ${esc(me.name || '@' + me.handle)}` : 'New pictures';
-  view.innerHTML = `<div class="head"><h1>${head}</h1>${tabs(sort)}</div><div id="w"></div>`;
+  view.innerHTML = `<div class="head"><h1>${head}</h1>${tabs(sort)}</div><div id="chips"></div><div id="w"></div>`;
   const empty = sort === 'following'
     ? '<div class="empty"><p>Pictures from people you follow show up here.</p><a class="link" href="/top">Find people in the gallery →</a></div>'
     : '<div class="empty"><p>No pictures yet.</p><a class="pill" href="/develop">Develop the first one</a></div>';
-  await wall('/api/feed' + (sort === 'top' ? '?sort=top' : sort === 'following' ? '?sort=following' : ''), $('#w'), empty);
+  const target = new URLSearchParams(location.search).get('target') || '';
+  const q = new URLSearchParams();
+  if (sort !== 'new') q.set('sort', sort);
+  if (target) q.set('target', target);
+  const j = await wall('/api/feed' + (q.toString() ? '?' + q : ''), $('#w'), empty);
+  $('#chips').innerHTML = targetChips(j?.targets, target);
 }
 
 /** @param {string} id */

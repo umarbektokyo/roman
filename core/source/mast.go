@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -310,14 +311,64 @@ func (m *MAST) ListRegions(ctx context.Context, id string) ([]Region, error) {
 		return nil, err
 	}
 	out := []Region{}
+	ra0, dec0 := ix.center()
 	for _, c := range ix.Cells {
 		if len(c.Filters) < minFilters || c.Sky == nil {
 			continue
 		}
+		if ra, dec := cellCenter(c.Sky); angSep(ra, dec, ra0, dec0) > maxSpread {
+			continue // a stray cell far from the target (seen in program 1083) would zoom the map out to nothing
+		}
 		out = append(out, Region{ID: c.ID, Name: cellName(c.ID), Filters: c.Filters, Sky: c.Sky,
-			Box: [4]float64{0, 0, 1, 1}, Bytes: int64(len(c.Filters)) * 100 << 20})
+			Box: [4]float64{0, 0, 1, 1}, Bytes: int64(len(c.Filters)) * 100 << 20, Ready: m.cached(c)})
 	}
 	return out, nil
+}
+
+// maxSpread is how far (degrees) a cell may sit from the middle of its
+// program and still be listed.
+const maxSpread = 8.0
+
+func cellCenter(sky [][2]float64) (ra, dec float64) {
+	var x, y, z float64
+	for _, p := range sky {
+		r, d := p[0]*math.Pi/180, p[1]*math.Pi/180
+		x, y, z = x+math.Cos(d)*math.Cos(r), y+math.Cos(d)*math.Sin(r), z+math.Sin(d)
+	}
+	return math.Mod(math.Atan2(y, x)*180/math.Pi+360, 360), math.Atan2(z, math.Hypot(x, y)) * 180 / math.Pi
+}
+
+func angSep(ra1, dec1, ra2, dec2 float64) float64 {
+	r := math.Pi / 180
+	c := math.Sin(dec1*r)*math.Sin(dec2*r) + math.Cos(dec1*r)*math.Cos(dec2*r)*math.Cos((ra1-ra2)*r)
+	return math.Acos(math.Max(-1, math.Min(1, c))) / r
+}
+
+// center is the median position of the program's cells: robust to strays.
+func (ix *mastIndex) center() (ra, dec float64) {
+	var ras, decs []float64
+	for _, c := range ix.Cells {
+		if c.Sky != nil {
+			r, d := cellCenter(c.Sky)
+			ras, decs = append(ras, r), append(decs, d)
+		}
+	}
+	if len(ras) == 0 {
+		return 0, 0
+	}
+	slices.Sort(ras)
+	slices.Sort(decs)
+	return ras[len(ras)/2], decs[len(decs)/2]
+}
+
+// cached reports whether every filter of a cell is in the local cache.
+func (m *MAST) cached(c *mastCell) bool {
+	for _, f := range c.Filters {
+		if _, err := os.Stat(filepath.Join(m.Root, "cells", c.ByFilt[f].ObsID+"_coadd.f32")); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // cellName turns "083m06x23y45" into "cell 23·45 (083−06)".
@@ -362,13 +413,47 @@ func (m *MAST) Fetch(ctx context.Context, id, regionID string, p Progress) (*Fra
 	defer m.loadMu.Unlock()
 	fr := &Frame{Dataset: m.dataset(prog, ix),
 		Region: Region{ID: c.ID, Name: cellName(c.ID), Filters: c.Filters, Sky: c.Sky, Box: [4]float64{0, 0, 1, 1}}}
-	n := float64(len(c.Filters))
-	for i, f := range c.Filters {
-		lo := float64(i) / n
-		ch, w, err := m.cellPlane(ctx, c.ByFilt[f].ObsID+"_coadd.asdf", func(fr float64, s string) { p(lo+fr/n, s) })
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", f, err)
+	// all filters download at once: the wait is one file, not five in a row
+	nf := len(c.Filters)
+	chans := make([]Channel, nf)
+	geoms := make([]cellGeom, nf)
+	errs := make([]error, nf)
+	done := make([]float64, nf)
+	mb := make([]float64, nf)
+	var pmu sync.Mutex
+	report := func(i int, f float64, stage string) {
+		pmu.Lock()
+		defer pmu.Unlock()
+		done[i] = f
+		sum := 0.0
+		for _, d := range done {
+			sum += d
 		}
+		var got float64
+		if _, err := fmt.Sscanf(stage, "downloading · %f MB", &got); err == nil {
+			mb[i] = got
+			all := 0.0
+			for _, v := range mb {
+				all += v
+			}
+			stage = fmt.Sprintf("downloading %d filters at once · %.0f MB", nf, all)
+		}
+		p(sum/float64(nf), stage)
+	}
+	var wg sync.WaitGroup
+	for i, f := range c.Filters {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			chans[i], geoms[i], errs[i] = m.cellPlane(ctx, c.ByFilt[f].ObsID+"_coadd.asdf", func(fr float64, s string) { report(i, fr, s) })
+		}()
+	}
+	wg.Wait()
+	for i, f := range c.Filters {
+		if errs[i] != nil {
+			return nil, fmt.Errorf("%s: %w", f, errs[i])
+		}
+		ch, w := chans[i], geoms[i]
 		um, _ := color.Wavelength(f)
 		ch.Filter, ch.WavelengthUM = f, um
 		if fr.W == 0 {
@@ -380,9 +465,14 @@ func (m *MAST) Fetch(ctx context.Context, id, regionID string, p Progress) (*Fra
 	}
 	fr.Region.Width, fr.Region.Height = fr.W, fr.H
 	for _, ch := range fr.Channels {
-		DropNegative(ch.Pix, 20)            // artifacts beside saturated stars
-		FillHoles(ch.Pix, fr.W, fr.H, 2000) // saturated star cores
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			DropNegative(ch.Pix, 20)            // artifacts beside saturated stars
+			FillHoles(ch.Pix, fr.W, fr.H, 2000) // saturated star cores
+		}()
 	}
+	wg.Wait()
 	FillCovered(fr) // cores that run into a gap in one filter
 	if !CropToData(fr) {
 		return nil, fmt.Errorf("sky cell %s has no data in these filters", c.ID)

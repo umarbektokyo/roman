@@ -21,6 +21,7 @@ import (
 	"math"
 	"mime"
 	"net/http"
+	"os"
 	"path"
 	"path/filepath"
 	"strconv"
@@ -122,6 +123,9 @@ type LevelInfo struct {
 func New(sources ...source.Source) *Server {
 	s := &Server{mux: http.NewServeMux(), reg: source.NewRegistry(sources...),
 		frames: map[string]*entry{}, loading: map[string]*job{}, keep: 1 << 30}
+	if gb, err := strconv.ParseFloat(os.Getenv("ROMAN_MEMORY_GB"), 64); err == nil && gb > 0 {
+		s.keep = int64(gb * (1 << 30)) // opened frames kept in memory, so switching back is instant
+	}
 	mime.AddExtensionType(".webmanifest", "application/manifest+json")
 	static, _ := fs.Sub(web.FS, ".")
 	files := http.FileServerFS(static)

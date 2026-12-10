@@ -43,6 +43,9 @@ type Region struct {
 	// Sky is the region's outline on the sky, corners as [RA, Dec] in degrees
 	// (empty when the data has no WCS).
 	Sky [][2]float64 `json:"sky,omitempty"`
+	// Ready means the data is already on this server, so it opens in seconds
+	// instead of downloading first.
+	Ready bool `json:"ready,omitempty"`
 }
 
 // Corners returns the sky outline of a w × h image with this WCS.
@@ -171,11 +174,25 @@ func (r *Registry) Fetch(ctx context.Context, id, region string, p Progress) (*F
 	}
 	frames := make([]*Frame, len(parts))
 	n := float64(len(parts))
+	k := 1
+	var anchor [2]float64
 	for i, g := range parts {
 		lo := float64(i) / n
 		fr, err := s.Fetch(ctx, id, g, func(f float64, st string) { p(lo+f/n*0.95, fmt.Sprintf("%d of %d · %s", i+1, len(parts), st)) })
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", g, err)
+		}
+		if fr.WCS != nil {
+			if i == 0 {
+				k, anchor = binFactor(len(parts), fr.W*fr.H), fr.WCS.CRPix
+			}
+			if k > 1 { // shrink now, so only one full-size region is in memory
+				ox, oy := anchor[0]-fr.WCS.CRPix[0], anchor[1]-fr.WCS.CRPix[1]
+				fr = Bin(fr, k, int(math.Round(ox)), int(math.Round(oy)))
+				if i == 0 {
+					fr.Notes = append(fr.Notes, fmt.Sprintf("Binned %d × %d so %d regions fit in one picture.", k, k, len(parts)))
+				}
+			}
 		}
 		frames[i] = fr
 	}

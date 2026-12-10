@@ -731,6 +731,7 @@ function load(dataset, region, recipe) {
   es.addEventListener('progress', (e) => {
     const p = JSON.parse(/** @type {MessageEvent} */ (e).data);
     $('#loaderStage').textContent = p.stage || 'working';
+    $('#loaderHint').hidden = !/download|asking MAST/.test(p.stage || '');
     $('#loaderBar').style.width = (p.frac * 100).toFixed(1) + '%';
     $('#loaderNum').textContent = String(Math.round(p.frac * 100));
     intro?.progress(p.frac, p.stage);
@@ -738,6 +739,8 @@ function load(dataset, region, recipe) {
   es.addEventListener('ready', (e) => {
     es?.close();
     es = null;
+    $('#loaderHint').hidden = true;
+    delete regionCache[dataset]; // it is on the server now
     ready(JSON.parse(/** @type {MessageEvent} */ (e).data), recipe);
   });
   const fail = (/** @type {string} */ msg) => {
@@ -830,7 +833,33 @@ const sky = new SkyMap($('#skyMap'), {
   onOpen: (id) => { if (pickDs) load(pickDs.id, id); },
 });
 let redrawDetail = () => {};
-const MAX_JOIN = 4; // core/source.MaxCells
+const MAX_JOIN = 9; // core/source.MaxCells
+/** @param {string} t */
+const esc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+/** The 3 × 3 block of sky cells centred on a single selected cell ("…x57y60"), or ''. @param {string|null} sel @param {any[]} parts */
+function grid3(sel, parts) {
+  const m = /^(.*x)(\d+)y(\d+)$/.exec(String(sel || ''));
+  if (!m || String(sel).includes('+')) return '';
+  const have = new Set(parts.map((r) => r.id));
+  const ids = [];
+  for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+    const id = `${m[1]}${String(+m[2] + dx).padStart(m[2].length, '0')}y${String(+m[3] + dy).padStart(m[3].length, '0')}`;
+    if (have.has(id)) ids.push(id);
+  }
+  return ids.length > 1 ? ids.join('+') : '';
+}
+
+/** What waiting to expect for the chosen regions. @param {any[]} rs */
+function waitNote(rs) {
+  if (!rs.length) return '';
+  const todo = rs.filter((r) => !r.ready);
+  if (!todo.length) return 'Already on the server: opens in a few seconds.';
+  const mb = todo.reduce((a, r) => a + (r.bytes || 0), 0) / 1e6;
+  const min = Math.max(1, Math.round(todo.length * 1.2));
+  return `${todo.length === rs.length ? 'First time anyone opens ' + (rs.length > 1 ? 'these' : 'this') : todo.length + ' of these need'} downloading from NASA's archive: about ${mb > 900 ? (mb / 1000).toFixed(1) + ' GB' : Math.round(mb) + ' MB'}, roughly ${min} minute${min === 1 ? '' : 's'}. After that it's instant for everyone.`;
+}
+
 /** Add or remove a region from a joined selection ("a+b"). @param {string|undefined} sel @param {string} id */
 function joinRegion(sel, id) {
   const ids = (sel && sel !== 'mosaic' ? sel.split('+') : []).filter(Boolean);
@@ -878,7 +907,7 @@ async function selectDataset(d, region) {
     box.querySelector('.dim').textContent = 'Could not list regions: ' + /** @type {Error} */ (e).message;
     return;
   }
-  selRegion = region && regions.some((/** @type {any} */ r) => r.id === region) ? region : regions[0]?.id;
+  selRegion = region && region.split('+').every((id) => regions.some((/** @type {any} */ r) => r.id === id)) ? region : (regions.find((/** @type {any} */ r) => r.ready) || regions[0])?.id;
   const onSky = regions.some((/** @type {any} */ r) => r.sky?.length);
   sky.show(onSky ? d.id : null, selRegion);
   if (onSky) fetch(`/api/sky/${encodeURIComponent(d.id)}`).then((r) => r.json()).then((j) => { if (pickDs === d) sky.setCells(j.regions); }).catch(() => {});
@@ -896,16 +925,20 @@ async function selectDataset(d, region) {
       ${parts.length > 1 && !onSky ? `<svg class="foot-map" viewBox="-2 -2 ${W + 4} ${H + 4}" aria-label="Detector footprint">${rects}</svg>` : ''}
       ${many && !onSky ? '<p class="dim">north up, east left · click a block</p>' : ''}
       <ol class="regions">${listed.map((/** @type {any} */ r) => `<li data-id="${r.id}" class="${chosen.has(r.id) ? 'sel' : ''}" tabindex="0">
-        <span>${r.name.toLowerCase()} <span class="num">${r.filters.join(' ')}</span></span>
-        <span class="num">${r.width ? `${r.width}×${r.height} · ${bytes(r.bytes)}` : ''}</span></li>`).join('')}</ol>
-      ${n > 1 ? `<p class="dim">${n} regions, joined into one picture. Shift-click a region again to drop it.</p>` : ''}
-      <button class="pill go" id="btnDevelop">${n > 1 ? `Develop ${n} regions joined` : d.ready ? 'Develop' : 'Download and develop'}</button>
+        <span>${esc(r.name)} <span class="num">${r.filters.join(' ')}</span></span>
+        <span class="num">${r.ready ? '<span class="ready">ready</span>' : r.width ? `${r.width}×${r.height} · ${bytes(r.bytes)}` : r.bytes ? bytes(r.bytes) : ''}</span></li>`).join('')}</ol>
+      ${n > 1 ? `<p class="dim">${n} regions, joined into one picture${n > 4 ? ' at lower resolution' : ''}. Shift-click a region to add or drop it.</p>` : onSky && parts.length > 1 ? '<p class="dim">Shift-click to join up to 9 regions into one wider picture.</p>' : ''}
+      ${grid3(selRegion, parts) ? `<p><button class="text" id="btnWide">Select the 3 × 3 block around it</button></p>` : ''}
+      <button class="pill go" id="btnDevelop">${n > 1 ? `Develop ${n} regions joined` : 'Develop'}</button>
+      <p class="dim wait">${waitNote(listed.filter((/** @type {any} */ r) => chosen.has(r.id)))}</p>
       <p class="dim" style="margin-top:24px">${d.credit}</p>`;
     box.querySelectorAll('[data-id]').forEach((/** @type {any} */ el) => {
       el.onclick = (/** @type {MouseEvent} */ e) => { selRegion = e.shiftKey || e.metaKey || e.ctrlKey ? joinRegion(selRegion, el.dataset.id) : el.dataset.id; draw(); };
       el.onkeydown = (/** @type {KeyboardEvent} */ e) => { if (e.key === 'Enter') load(d.id, el.dataset.id); };
     });
     box.querySelector('#btnDevelop').onclick = () => load(d.id, /** @type {string} */ (selRegion));
+    const wide = box.querySelector('#btnWide');
+    if (wide) wide.onclick = () => { selRegion = grid3(selRegion, parts); draw(); };
     sky.select(/** @type {string} */ (selRegion));
   };
   redrawDetail = draw;

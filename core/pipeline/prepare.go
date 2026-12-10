@@ -64,23 +64,29 @@ var pctList = []float64{0.1, 1, 5, 25, 50, 75, 95, 99, 99.5, 99.9, 99.95, 99.99}
 // Prepare modifies fr's pixels in place (hole fill, background removal) and
 // returns their statistics. Gaps (large NaN areas) stay NaN.
 func Prepare(fr *source.Frame) *Prepared {
-	p := &Prepared{Frame: fr}
+	p := &Prepared{Frame: fr, Stats: make([]Stats, len(fr.Channels))}
+	var wg sync.WaitGroup // channels are independent: one core each
 	for ci := range fr.Channels {
-		ch := &fr.Channels[ci]
-		if !fr.Prestretched {
-			FillHoles(ch.Pix, fr.W, fr.H)
-			FillHoles(ch.Pix, fr.W, fr.H)
-		}
-		var bg [3]float64
-		if !fr.Prestretched {
-			bg = FitBackground(ch.Pix, fr.W, fr.H)
-			SubtractPlane(ch.Pix, fr.W, fr.H, bg)
-		}
-		st := Measure(ch.Pix)
-		st.Filter = ch.Filter
-		st.Background = bg
-		p.Stats = append(p.Stats, st)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ch := &fr.Channels[ci]
+			if !fr.Prestretched {
+				FillHoles(ch.Pix, fr.W, fr.H)
+				FillHoles(ch.Pix, fr.W, fr.H)
+			}
+			var bg [3]float64
+			if !fr.Prestretched {
+				bg = FitBackground(ch.Pix, fr.W, fr.H)
+				SubtractPlane(ch.Pix, fr.W, fr.H, bg)
+			}
+			st := Measure(ch.Pix)
+			st.Filter = ch.Filter
+			st.Background = bg
+			p.Stats[ci] = st
+		}()
 	}
+	wg.Wait()
 	return p
 }
 

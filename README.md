@@ -37,6 +37,7 @@ To try press images: put PNG/JPEG files in `data/images/`, optionally with a `<f
 | `-healthcheck` | | | probe `/healthz` on `-addr` and exit 0/1 (for the scratch image) |
 | | `MAST_TOKEN` | (none) | MAST API token for downloading Roman data. Free at https://auth.mast.stsci.edu/token. Without it, the sky map still lists everything, and opening a patch says what's missing. |
 | | `DEMO` | (off) | `1` adds the synthetic and OpenUniverse demo datasets |
+| | `ROMAN_MEMORY_GB` | 1 | memory for opened patches of sky; one patch needs about 0.7 GB, joined ones up to about 1.2 GB |
 | | `ROMAN_CONTACT` | (empty) | privacy contact (an email address), shown on /privacy. Required before opening sign-ups to the public |
 | | `ROMAN_OPERATOR` | (empty) | who runs the site, shown on /privacy |
 | | `ROMAN_HOSTING` | (empty) | where the server is, e.g. "Norway (EEA)", shown on /privacy |
@@ -79,7 +80,7 @@ Export and gallery posts: the same recipe runs through core/pipeline.Render on t
 ## How it talks to other sites
 
 - **NASA/IPAC IRSA** (`nasa-irsa-simulations.s3.amazonaws.com`, public, free): the OpenUniverse 2024 coadds. The app reads the FITS header with an HTTP range request, then downloads only the science plane of each filter (about 29 MB of each 490 MB file). It identifies itself as `roman-photo/1` and downloads one block at a time.
-- **MAST** (`mast.stsci.edu`): the list of Roman observations per program (anonymous, cached 6 h in `data/mast/`), and the coadd files (with `MAST_TOKEN`; MAST answers with a short-lived signed S3 link, read with range requests).
+- **MAST** (`mast.stsci.edu`): the list of Roman observations per program (anonymous, cached 6 h in `data/mast/`), and the coadd files (anonymous for public data; MAST answers with a short-lived signed S3 link, read with range requests). All filters of a sky cell download at the same time, about 100 MB each. Each file is fetched once and kept in `data/mast/cells/`; after that the cell opens in about 2 seconds for everyone. The picker marks those cells "ready".
 - Nothing else. There's no analytics and no third-party script. The font (Inter, OFL) is served by the app.
 
 ## API
@@ -93,7 +94,7 @@ Export and gallery posts: the same recipe runs through core/pipeline.Render on t
 | `GET /api/pixel/{key}?x=&y=` | raw and calibrated values per filter, RA/Dec |
 | `POST /api/export/{key}?bits=16\|8` | body: recipe JSON → PNG. `?plate=1`: body `{params, plate (PNG, base64), x, y, style}` mounts the image on the plate. `?max=N` shrinks (previews). |
 | `GET /api/me` · `POST /api/signup\|login\|logout\|password\|profile` | account; `profile` sets `{name, bio}` |
-| `GET /api/feed?sort=new\|top&user=&offset=&limit=` | gallery, `{posts, next}` |
+| `GET /api/feed?sort=new\|top&user=&target=&offset=&limit=` | gallery, `{posts, next, targets}`; `target` is a dataset id or `sim`, `targets` counts posts per target |
 | `GET /api/sky/{dataset}` | newest post and post count per region |
 | `GET /api/posts/{id}` · `POST /api/posts` · `DELETE /api/posts/{id}` · `POST /api/posts/{id}/restore\|like` | posts |
 | `GET /img/{id}.jpg` · `/img/{id}.t.jpg` | post image (1600 px) and thumbnail (640 px) |
@@ -105,7 +106,9 @@ Checked 2026-12-06: MAST holds 647,239 public Roman observations from commission
 - `openuniverse` adapter: **works** on the real files (FITS, STG projection). The data is a simulation and is labeled so.
 - `image` adapter: **works**. Tested on our own PNG only.
 - `asdf` adapter: **works on our synthetic files and on files written by the Python `asdf` library.** Not yet run on a real Roman file. Real `gwcs` WCS isn't evaluated. lz4 compression isn't supported.
-- `mast` adapter: lists the real commissioning programs and their level-3 sky cells, tested against a saved MAST response. **Reading a coadd is not finished:** the array path and the WCS inside a real Roman `_coadd.asdf` are still to be read from a real file (it needs `MAST_TOKEN`), per the rule of never guessing a format.
+- `mast` adapter: **works on real files.** Lists the real commissioning programs and their level-3 sky cells, and reads `_coadd.asdf` (lz4, `meta.wcsinfo`). See DATA_NOTES for what was verified.
+- **Joining cells:** shift-click up to 9 neighbouring cells (or "Select the 3 × 3 block around it"). Past about 40 megapixels each cell is binned as it arrives, on a grid shared by all of them, so only one full-size cell is in memory at a time.
+- The picker hides cells more than 8° from the middle of their program (program 1083 has a stray group far from Orion). They still open by link.
 
 ## Data and backups
 
@@ -134,7 +137,8 @@ Prepared frames live in memory, up to about 1 GB, least recently used first.
 | `server` | data API, tiles, exports |
 | `social` | accounts, sessions, posts, likes, gallery pages |
 | `web` | `index.html` + `app.js` (editor), `gl.js` (renderer + shader), `intro.js`, `plate.js` (export plates), `skymap.js`, `feed.html` + `feed.js` (gallery), `tokens.css`, icons and manifest |
-| `tools/synth` · `tools/render` · `tools/asdfinfo` · `tools/icon` | demo data · CLI render · dump an ASDF tree · draw the icon PNGs |
+| `tools/synth` · `tools/render` · `tools/asdfinfo` · `tools/icon` | demo data · CLI render (also reads cached MAST cells) · dump an ASDF tree · draw the icon PNGs |
+| `tools/seed` | adds three example accounts with pictures from real data, over the public API (`-base URL -pfac CELL -gap CELL`). Their bios say they are examples run by the site. Safe to run twice. |
 | `docs/PLAN.md` · `docs/DATA_NOTES.md` | decisions · what we know about the data |
 
 ## Dependencies

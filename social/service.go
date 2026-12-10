@@ -568,14 +568,45 @@ func (s *Service) feed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	list := []*Post{}
+	target := q.Get("target") // a dataset id, or "sim" for every simulated one
+	type facet struct {
+		ID    string `json:"id"`
+		Title string `json:"title"`
+		N     int    `json:"n"`
+	}
+	facets := map[string]*facet{}
 	for _, p := range s.st.db.Posts {
 		if following && !s.follows(s.st.userByID(me.ID), p.UserID) {
 			continue
 		}
-		if !p.Deleted && (uid == "" || p.UserID == uid) {
+		if p.Deleted || (uid != "" && p.UserID != uid) {
+			continue
+		}
+		key, title := p.Dataset, p.DatasetTitle
+		if p.Label != "" {
+			key, title = "sim", "Simulated"
+		}
+		if facets[key] == nil {
+			facets[key] = &facet{ID: key, Title: title}
+		}
+		facets[key].N++
+		if target == "" || target == key {
 			list = append(list, p)
 		}
 	}
+	targets := []*facet{}
+	for _, f := range facets {
+		targets = append(targets, f)
+	}
+	sort.Slice(targets, func(i, j int) bool { // real data first, then by count
+		if (targets[i].ID == "sim") != (targets[j].ID == "sim") {
+			return targets[j].ID == "sim"
+		}
+		if targets[i].N != targets[j].N {
+			return targets[i].N > targets[j].N
+		}
+		return targets[i].Title < targets[j].Title
+	})
 	sort.SliceStable(list, func(i, j int) bool {
 		if q.Get("sort") == "top" && len(list[i].Likes) != len(list[j].Likes) {
 			return len(list[i].Likes) > len(list[j].Likes)
@@ -590,7 +621,7 @@ func (s *Service) feed(w http.ResponseWriter, r *http.Request) {
 	if offset+limit < len(list) {
 		next = offset + limit
 	}
-	resp := map[string]any{"posts": out, "next": next}
+	resp := map[string]any{"posts": out, "next": next, "targets": targets}
 	if uid != "" {
 		uv := s.viewUser(s.st.userByID(uid))
 		if me != nil {

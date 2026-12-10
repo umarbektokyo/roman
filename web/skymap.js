@@ -195,7 +195,7 @@ export class SkyMap {
       const pts = r.sky.map(S);
       const c = [pts.reduce((a, p) => a + p[0], 0) / pts.length, pts.reduce((a, p) => a + p[1], 0) / pts.length];
       const cell = this.cells[r.id];
-      g += `<g class="reg${cell ? ' has' : ''}" data-r="${r.id}" tabindex="0" role="button" aria-label="${esc(r.name)}">
+      g += `<g class="reg${cell ? ' has' : ''}${r.ready ? ' ready' : ''}" data-r="${r.id}" tabindex="0" role="button" aria-label="${esc(r.name)}">
         <path d="M${pts.map((p) => p.map((v) => v.toFixed(1)).join(' ')).join('L')}Z"/>
         ${cell ? `<circle cx="${c[0]}" cy="${c[1]}" r="2.2" class="dot"/>` : ''}
         ${many ? '' : `<text class="rl" x="${c[0]}" y="${c[1] + (cell ? 12 : 3)}" text-anchor="middle">${esc(r.id.replace('WFI', ''))}</text>`}</g>`;
@@ -208,7 +208,8 @@ export class SkyMap {
     this.svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
     this.svg.innerHTML = g;
     const posts = Object.values(this.cells).reduce((a, c) => a + c.n, 0);
-    this.note.textContent = `${d.title} · ${regs.length} region${regs.length === 1 ? '' : 's'} · ${posts} picture${posts === 1 ? '' : 's'} · north up, east left${regs.length > 1 ? ' · shift-click to join up to 4' : ''}`;
+    const ready = regs.filter((r) => r.ready).length;
+    this.note.textContent = `${d.title} · ${regs.length} region${regs.length === 1 ? '' : 's'}${ready ? ` · ${ready} ready (filled)` : ''} · ${posts} picture${posts === 1 ? '' : 's'} · north up, east left${regs.length > 1 ? ' · shift-click to join up to 9' : ''}`;
     this.select(this.sel);
     this.svg.querySelectorAll('.reg').forEach((el) => {
       const id = /** @type {any} */ (el).dataset.r;
