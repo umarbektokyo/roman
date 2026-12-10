@@ -54,33 +54,18 @@ var people = []person{
 	{"cluster_notes", "Cluster notes", "Star clusters and crowded fields. I like them dense.", []shot{
 		{"roman-m13", "249p38x29y63", "The core of M13, the Hercules cluster", "natural", &[4]float64{0, 0, 1, 0.86}, func(p *pipeline.Params) { p.Highlights = 0.6 }},
 		{"roman-m13", "249p38x29y63", "Half a million suns, cooled down", "ice", &[4]float64{0.3, 0, 0.4, 0.4}, func(p *pipeline.Params) { p.Highlights = 0.7; p.Vignette = 0.4 }},
-		{"roman-lmc", "082m68x30y42", "The bar of the Large Magellanic Cloud", "vivid", nil, func(p *pipeline.Params) { p.Highlights = 0.5; p.Saturation = 1.4 }},
-		{"roman-lmc", "082m68x30y42", "Another galaxy's crowd, in grey", "mono", &[4]float64{0.25, 0.25, 0.5, 0.32}, func(p *pipeline.Params) { p.Sharpen = 0.5 }},
 	}},
-	{"deep_field_log", "Deep field log", "Faint galaxies in the deep fields. Most smudges here are whole galaxies.", []shot{
-		{"roman-pfac", "", "Galaxies near the north ecliptic pole", "natural", nil, func(p *pipeline.Params) { p.Denoise = 0.5; p.Shadows = 0.2 }},
-		{"roman-gap", "", "A southern field, warm", "ember", nil, func(p *pipeline.Params) { p.Denoise = 0.5; p.Sky = 0.25 }},
-		{"roman-pfac", "", "Deep field, close up", "vivid", &[4]float64{0.35, 0.35, 0.3, 0.3}, func(p *pipeline.Params) { p.Denoise = 0.6; p.Sharpen = 0.3 }},
+	{"nebula_walks", "Nebula walks", "The quieter edges of Orion: reflection nebulae, dust and bright young stars.", []shot{
+		{"roman-orion", "083m06x64y61", "Blue stars of NGC 1977", "natural", nil, func(p *pipeline.Params) { p.Highlights = 0.5; p.Shadows = 0.2 }},
+		{"roman-orion", "083m06x64y60", "Dust lanes by the Running Man", "vivid", &[4]float64{0.3, 0.25, 0.7, 0.75}, func(p *pipeline.Params) { p.Highlights = 0.55; p.Denoise = 0.3 }},
+		{"roman-orion", "083m06x55y62", "Orion's blue curtain", "natural", &[4]float64{0, 0.62, 1, 0.38}, func(p *pipeline.Params) { p.Shadows = 0.2; p.Vignette = 0.25 }},
 	}},
 }
 
 func main() {
 	base := flag.String("base", "http://localhost:8080", "server to seed")
-	pfac := flag.String("pfac", "", "region of roman-pfac to use")
-	gap := flag.String("gap", "", "region of roman-gap to use")
 	only := flag.String("only", "", "seed just this handle (for trying it out)")
 	flag.Parse()
-	for i := range people {
-		for j := range people[i].shots {
-			s := &people[i].shots[j]
-			if s.region == "" && s.dataset == "roman-pfac" {
-				s.region = *pfac
-			}
-			if s.region == "" && s.dataset == "roman-gap" {
-				s.region = *gap
-			}
-		}
-	}
 	for _, pp := range people {
 		if *only != "" && pp.handle != *only {
 			continue
@@ -99,7 +84,7 @@ func main() {
 		}
 		for _, s := range pp.shots {
 			if s.region == "" {
-				log.Printf("%s: %q has no region (pass -pfac / -gap)", pp.handle, s.title)
+				log.Printf("%s: %q has no region", pp.handle, s.title)
 				continue
 			}
 			t := time.Now()

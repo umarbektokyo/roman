@@ -138,7 +138,7 @@ Prepared frames live in memory, up to about 1 GB, least recently used first.
 | `social` | accounts, sessions, posts, likes, gallery pages |
 | `web` | `index.html` + `app.js` (editor), `gl.js` (renderer + shader), `intro.js`, `plate.js` (export plates), `skymap.js`, `feed.html` + `feed.js` (gallery), `tokens.css`, icons and manifest |
 | `tools/synth` · `tools/render` · `tools/asdfinfo` · `tools/icon` | demo data · CLI render (also reads cached MAST cells) · dump an ASDF tree · draw the icon PNGs |
-| `tools/seed` | adds three example accounts with pictures from real data, over the public API (`-base URL -pfac CELL -gap CELL`). Their bios say they are examples run by the site. Safe to run twice. |
+| `tools/seed` | adds three example accounts with pictures from real data, over the public API (`-base URL`, `-only HANDLE`). Their bios say they are examples run by the site. Safe to run twice. |
 | `docs/PLAN.md` · `docs/DATA_NOTES.md` | decisions · what we know about the data |
 
 ## Dependencies
