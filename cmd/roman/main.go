@@ -4,7 +4,6 @@ package main
 import (
 	"flag"
 	"fmt"
-	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -49,7 +48,7 @@ func main() {
 	if k := os.Getenv("ROMAN_SESSION_KEY"); k != "" && len(k) < 32 {
 		log.Fatal("ROMAN_SESSION_KEY must be at least 32 characters (or empty to generate one in data/social)")
 	}
-	page, err := fs.ReadFile(web.FS, "feed.html")
+	page, err := web.File("feed.html")
 	if err != nil {
 		log.Fatal(err)
 	}

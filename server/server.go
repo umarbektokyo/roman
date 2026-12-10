@@ -129,7 +129,7 @@ func New(sources ...source.Source) *Server {
 	mime.AddExtensionType(".webmanifest", "application/manifest+json")
 	static, _ := fs.Sub(web.FS, ".")
 	files := http.FileServerFS(static)
-	shell, _ := fs.ReadFile(web.FS, "feed.html")
+	shell, _ := web.File("feed.html")
 	s.mux.Handle("GET /", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		switch {
@@ -150,10 +150,21 @@ func New(sources ...source.Source) *Server {
 				return
 			}
 		}
-		w.Header().Set("Cache-Control", "no-cache")
+		// versioned URLs never change; anything else is checked on every load
+		if r.URL.Query().Get("v") == web.Version {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		if name := strings.TrimPrefix(path.Clean(p), "/"); web.Rewritten(name) {
+			b, _ := web.File(name)
+			w.Header().Set("Content-Type", mime.TypeByExtension(path.Ext(name)))
+			w.Write(b)
+			return
+		}
 		files.ServeHTTP(w, r)
 	}))
-	editor, _ := fs.ReadFile(web.FS, "index.html")
+	editor, _ := web.File("index.html")
 	s.mux.HandleFunc("GET /develop", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
