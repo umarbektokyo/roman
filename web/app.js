@@ -719,14 +719,13 @@ $$('.modes button').forEach((b) => (b.onclick = () => setMode(b.dataset.mode)));
 
 /** @type {EventSource|null} */ let es = null;
 /** @param {string} dataset @param {string} region @param {any} [recipe] */
-function load(dataset, region, recipe) {
+function load(dataset, region, recipe, retry = 0) {
   closeSheets();
   if (es) es.close();
   $('#empty').hidden = true;
   if (!intro) $('#loader').hidden = false;
-  $('#loaderStage').textContent = 'Connecting';
-  $('#loaderBar').style.width = '0%';
-  $('#loaderNum').textContent = '0';
+  $('#loaderStage').textContent = retry ? 'Reconnecting' : 'Connecting';
+  if (!retry) { $('#loaderBar').style.width = '0%'; $('#loaderNum').textContent = '0'; }
   es = new EventSource(`/api/load?dataset=${encodeURIComponent(dataset)}&region=${encodeURIComponent(region)}`);
   es.addEventListener('progress', (e) => {
     const p = JSON.parse(/** @type {MessageEvent} */ (e).data);
@@ -752,7 +751,13 @@ function load(dataset, region, recipe) {
     toast(msg);
   };
   es.addEventListener('fail', (e) => fail('Could not load: ' + JSON.parse(/** @type {MessageEvent} */ (e).data).error));
-  es.onerror = () => { if (es) fail('Lost the connection to the server while loading.'); };
+  // a long first download can outlive a proxy's stream: the job keeps running
+  // on the server, so reconnect and pick it up again
+  es.onerror = () => {
+    if (!es) return;
+    if (retry < 20) { es.close(); es = null; setTimeout(() => load(dataset, region, recipe, retry + 1), 1500); return; }
+    fail('Lost the connection to the server while loading.');
+  };
 }
 
 /** @param {any} fi @param {any} recipe */

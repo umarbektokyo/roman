@@ -267,12 +267,25 @@ func (s *Server) load(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Unlock()
 
+	// At most a few progress events a second, and one at least every 15 s, so
+	// proxies (Cloudflare) neither choke on the flood nor drop a quiet stream.
+	// If the stream drops anyway, the page reconnects and joins this same job.
+	var last time.Time
 	for {
+		if d := 250*time.Millisecond - time.Since(last); d > 0 {
+			select {
+			case <-time.After(d):
+			case <-r.Context().Done():
+				return
+			}
+		}
 		j.mu.Lock()
 		frac, stage, wake := j.frac, j.stage, j.waking
 		j.mu.Unlock()
 		send("progress", map[string]any{"frac": frac, "stage": stage})
+		last = time.Now()
 		select {
+		case <-time.After(15 * time.Second):
 		case <-j.done:
 			if j.err != nil {
 				send("fail", map[string]string{"error": j.err.Error()})

@@ -104,6 +104,10 @@ func main() {
 			}
 			t := time.Now()
 			info, err := c.load(s.dataset, s.region)
+			for try := 0; err != nil && strings.Contains(err.Error(), "stream") && try < 20; try++ {
+				time.Sleep(2 * time.Second) // the proxy dropped the stream; the job goes on, rejoin it
+				info, err = c.load(s.dataset, s.region)
+			}
 			if err != nil {
 				log.Printf("%s: %q: %v", pp.handle, s.title, err)
 				continue
