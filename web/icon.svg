@@ -1,12 +1,52 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <!-- Roman's 2.4 m silver primary mirror, the secondary's shadow and its six struts. Drawn by tools/icon; edit there. -->
+  <!-- Roman's Wide Field Instrument: the 18 detectors at their real positions (STScI pysiaf, PRDOPSRSOC-016), drawn as gold mirror segments. -->
   <defs>
-    <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="12" y1="10" x2="52" y2="56">
-      <stop offset="0" stop-color="#ffffff"/><stop offset="0.4" stop-color="#c4cbd4"/><stop offset="1" stop-color="#5a6370"/>
+    <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="10" y1="12" x2="54" y2="54">
+      <stop offset="0" stop-color="#fbe7a1"/><stop offset="0.45" stop-color="#e0ad4a"/><stop offset="1" stop-color="#8f5a1d"/>
+    </linearGradient>
+    <linearGradient id="h" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.55"/><stop offset="0.5" stop-color="#fff" stop-opacity="0"/>
     </linearGradient>
   </defs>
   <rect width="64" height="64" rx="14" fill="#07080a"/>
   <g fill="url(#g)">
-    <path d="M35.35 25.40L35.35 8.23A24 24 0 0 1 53.65 21.64L39.13 30.02A7.4 7.4 0 0 0 35.35 25.40ZM39.39 31.60L54.26 23.02A24 24 0 0 1 51.80 45.57L37.28 37.18A7.4 7.4 0 0 0 39.39 31.60ZM36.04 38.20L50.91 46.78A24 24 0 0 1 30.15 55.93L30.15 39.17A7.4 7.4 0 0 0 36.04 38.20ZM28.65 38.60L28.65 55.77A24 24 0 0 1 10.35 42.36L24.87 33.98A7.4 7.4 0 0 0 28.65 38.60ZM24.61 32.40L9.74 40.98A24 24 0 0 1 12.20 18.43L26.72 26.82A7.4 7.4 0 0 0 24.61 32.40ZM27.96 25.80L13.09 17.22A24 24 0 0 1 33.85 8.07L33.85 24.83A7.4 7.4 0 0 0 27.96 25.80Z"/>
+    <rect x="8.34" y="17.45" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="8.29" y="26.22" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="8.23" y="33.93" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="16.39" y="21.39" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="16.37" y="30.11" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="16.36" y="37.89" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="24.48" y="23.03" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="24.45" y="31.73" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="24.44" y="39.53" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="32.57" y="23.03" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="32.55" y="31.75" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="32.53" y="39.55" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="40.66" y="21.46" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="40.64" y="30.19" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="40.62" y="37.96" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="48.73" y="17.57" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="48.73" y="26.33" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="48.77" y="34.05" width="7.0" height="7.0" rx="0.5"/>
+  </g>
+  <g fill="url(#h)">
+    <rect x="8.34" y="17.45" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="8.29" y="26.22" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="8.23" y="33.93" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="16.39" y="21.39" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="16.37" y="30.11" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="16.36" y="37.89" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="24.48" y="23.03" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="24.45" y="31.73" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="24.44" y="39.53" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="32.57" y="23.03" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="32.55" y="31.75" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="32.53" y="39.55" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="40.66" y="21.46" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="40.64" y="30.19" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="40.62" y="37.96" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="48.73" y="17.57" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="48.73" y="26.33" width="7.0" height="7.0" rx="0.5"/>
+    <rect x="48.77" y="34.05" width="7.0" height="7.0" rx="0.5"/>
   </g>
 </svg>

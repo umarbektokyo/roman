@@ -1,14 +1,11 @@
 // @ts-check
-// Profile-picture maker: a picture seen through a telescope's mark (Roman's
-// silver mirror or Webb's 18 gold ones), on a background color. Everything happens in
+// Profile-picture maker: a picture seen through a telescope's mark (Roman's 18
+// detectors or Webb's 18 mirrors), on a background color. Everything happens in
 // the browser; nothing is uploaded. The download is square; the preview shows
 // the circle most social sites cut it to.
 import { SCOPES, scope } from './brand.js';
 
 const SIZE = 1024;
-
-/** Each mirror's metal, light to dark: Roman's silver, Webb's gold. @type {Record<string, string[]>} */
-const METAL = { roman: ['#ffffff', '#c4cbd4', '#5a6370'], webb: ['#fbe7a1', '#e0ad4a', '#8f5a1d'] };
 
 /** The mark's shapes, read from its SVG, as one path in 64-unit space. @param {string} url */
 async function shapes(url) {
@@ -19,7 +16,6 @@ async function shapes(url) {
     const n = (/** @type {string} */ a) => Number(r.getAttribute(a) || 0);
     p.roundRect(n('x'), n('y'), n('width'), n('height'), n('rx'));
   });
-  g?.querySelectorAll('path').forEach((q) => p.addPath(new Path2D(q.getAttribute('d') || '')));
   g?.querySelectorAll('polygon').forEach((q) => {
     const pts = (q.getAttribute('points') || '').trim().split(/\s+/).map((s) => s.split(',').map(Number));
     pts.forEach(([x, y], i) => (i ? p.lineTo(x, y) : p.moveTo(x, y)));
@@ -47,7 +43,7 @@ export async function pfp(view, toast) {
       <div class="pfp-row"><input type="color" id="pbg" value="${st.bg}"><span class="faint" id="pbgv">${st.bg}</span></div>
       <label for="pz">Zoom</label><input type="range" id="pz" min="1" max="4" step="0.01" value="1">
       <label for="pm">Mark size</label><input type="range" id="pm" min="0.6" max="1.25" step="0.01" value="${st.mark}">
-      <label class="check"><input type="checkbox" id="prim" checked> Mirror edges</label>
+      <label class="check"><input type="checkbox" id="prim" checked> Gold edges</label>
       <label class="check"><input type="checkbox" id="pround" checked> Show the circle crop</label>
       <p class="faint small">Drag the picture to move it. Drop an image anywhere on the page.</p>
       <button type="button" class="pill wide" id="pdl">Download PNG · ${SIZE} × ${SIZE}</button>
@@ -82,14 +78,13 @@ export async function pfp(view, toast) {
       g.drawImage(img, (SIZE - w) / 2 + st.x, (SIZE - h) / 2 + st.y, w, h);
     } else {
       const gr = g.createLinearGradient(160, 120, 860, 920);
-      const [a, m, b] = METAL[st.scope] || METAL.roman;
-      gr.addColorStop(0, a); gr.addColorStop(0.45, m); gr.addColorStop(1, b);
+      gr.addColorStop(0, '#fbe7a1'); gr.addColorStop(0.45, '#e0ad4a'); gr.addColorStop(1, '#8f5a1d');
       g.fillStyle = gr; g.fillRect(0, 0, SIZE, SIZE);
     }
     g.restore();
     if (st.rim) {
       g.setTransform(k, 0, 0, k, o, o);
-      g.strokeStyle = st.scope === 'webb' ? 'rgba(227,180,90,0.9)' : 'rgba(214,220,228,0.9)';
+      g.strokeStyle = 'rgba(227,180,90,0.9)';
       g.lineWidth = 0.35;
       g.stroke(path);
       g.setTransform(1, 0, 0, 1, 0, 0);

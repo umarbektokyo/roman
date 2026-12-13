@@ -1,6 +1,6 @@
-// Command icon draws the app icon: web/icon.svg and the PNG sizes browsers
-// and phones ask for, from one geometry. The PNGs are supersampled here, so
-// no SVG renderer is needed.
+// Command icon rasterizes the app icon (web/icon.svg) to the PNG sizes
+// browsers and phones ask for. The shapes are drawn here from the same
+// geometry, supersampled, so no SVG renderer is needed.
 //
 //	go run ./tools/icon -o web
 package main
@@ -15,25 +15,34 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
-// The mark: Roman's primary mirror seen from the front. One 2.4 m silver
-// mirror (silver for the near infrared, NASA), the shadow of the 22-inch
-// secondary in the middle, and the six struts that hold it (they give Roman's
-// stars their 12 points). The struts leave the hub off-centre, like a
-// pinwheel. All lengths in the 64-unit icon space.
-const (
-	cx, cy   = 32.0, 32.0
-	rMirror  = 24.0
-	rHub     = 7.4 // central obscuration
-	strutW   = 1.5
-	strutOff = 2.6 // how far each strut passes from the centre
-)
+// segments: centre x, centre y, rotation in degrees, in the 64-unit icon
+// space; the WFI's 18 detectors at their real focal-plane positions
+// (STScI pysiaf, PRDOPSRSOC-016, rolled so the columns stand upright).
+// Must match icon.svg and web/avatar.js.
+var segments = [][3]float64{
+	{11.84, 20.95, 0},
+	{11.79, 29.72, 0},
+	{11.73, 37.43, 0},
+	{19.89, 24.89, 0},
+	{19.87, 33.61, 0},
+	{19.86, 41.39, 0},
+	{27.98, 26.53, 0},
+	{27.95, 35.23, 0},
+	{27.94, 43.03, 0},
+	{36.07, 26.53, 0},
+	{36.05, 35.25, 0},
+	{36.03, 43.05, 0},
+	{44.16, 24.96, 0},
+	{44.14, 33.69, 0},
+	{44.12, 41.46, 0},
+	{52.23, 21.07, 0},
+	{52.23, 29.83, 0},
+	{52.27, 37.55, 0},
+}
 
-// strutAngles are the struts' directions in degrees (0 = right, clockwise
-// because y points down).
-var strutAngles = []float64{-90, -30, 30, 90, 150, 210}
+const side, corner = 7.0, 0.5
 
 type rgb struct{ r, g, b float64 }
 
@@ -41,42 +50,31 @@ func mix(a, b rgb, t float64) rgb {
 	return rgb{a.r + (b.r-a.r)*t, a.g + (b.g-a.g)*t, a.b + (b.b-a.b)*t}
 }
 
-var bg = rgb{0x07, 0x08, 0x0a}
-
-// silver is the mirror's gradient along (12,10)→(52,56), as in icon.svg.
-func silver(x, y float64) rgb {
-	dx, dy := 40.0, 46.0
-	t := math.Max(0, math.Min(1, ((x-12)*dx+(y-10)*dy)/(dx*dx+dy*dy)))
-	a, m, b := rgb{0xff, 0xff, 0xff}, rgb{0xc4, 0xcb, 0xd4}, rgb{0x5a, 0x63, 0x70}
-	if t < 0.4 {
-		return mix(a, m, t/0.4)
+// gold is the icon's gradient along (10,12)→(54,54).
+func gold(x, y float64) rgb {
+	dx, dy := 44.0, 42.0
+	t := math.Max(0, math.Min(1, ((x-10)*dx+(y-12)*dy)/(dx*dx+dy*dy)))
+	a, m, b := rgb{0xfb, 0xe7, 0xa1}, rgb{0xe0, 0xad, 0x4a}, rgb{0x8f, 0x5a, 0x1d}
+	if t < 0.45 {
+		return mix(a, m, t/0.45)
 	}
-	return mix(m, b, (t-0.4)/0.6)
+	return mix(m, b, (t-0.45)/0.55)
 }
 
-// strut returns the four corners of strut k, from inside the hub to past the rim.
-func strut(k int) [4][2]float64 {
-	a := strutAngles[k] * math.Pi / 180
-	ux, uy := math.Cos(a), math.Sin(a)
-	nx, ny := -uy, ux
-	var q [4][2]float64
-	for i, c := range [4][2]float64{{rHub - 1, strutOff - strutW/2}, {rMirror + 1, strutOff - strutW/2}, {rMirror + 1, strutOff + strutW/2}, {rHub - 1, strutOff + strutW/2}} {
-		q[i] = [2]float64{cx + ux*c[0] + nx*c[1], cy + uy*c[0] + ny*c[1]}
-	}
-	return q
-}
-
-func onStrut(x, y float64) bool {
-	for _, a := range strutAngles {
-		r := a * math.Pi / 180
-		ux, uy := math.Cos(r), math.Sin(r)
-		px, py := x-cx, y-cy
-		t, n := px*ux+py*uy, px*-uy+py*ux
-		if t > 0 && math.Abs(n-strutOff) <= strutW/2 {
-			return true
+// inSegment reports whether (x, y) is on a segment, and where inside it
+// (0 at the top-left corner, 1 at the bottom-right) for the sheen.
+func inSegment(x, y float64) (bool, float64) {
+	for _, s := range segments {
+		a := -s[2] * math.Pi / 180
+		px, py := x-s[0], y-s[1]
+		u, v := px*math.Cos(a)-py*math.Sin(a), px*math.Sin(a)+py*math.Cos(a)
+		h := side/2 - corner
+		qx, qy := math.Max(math.Abs(u)-h, 0), math.Max(math.Abs(v)-h, 0)
+		if math.Hypot(qx, qy) <= corner {
+			return true, math.Max(0, math.Min(1, (u+v)/(2*side)+0.5))
 		}
 	}
-	return false
+	return false, 0
 }
 
 func shade(x, y float64, full bool) (rgb, bool) {
@@ -86,11 +84,10 @@ func shade(x, y float64, full bool) (rgb, bool) {
 			return rgb{}, false
 		}
 	}
-	r := math.Hypot(x-cx, y-cy)
-	if r <= rMirror && r >= rHub && !onStrut(x, y) {
-		return silver(x, y), true
+	if ok, t := inSegment(x, y); ok {
+		return mix(gold(x, y), rgb{255, 255, 255}, 0.55*math.Max(0, 1-t/0.5)), true
 	}
-	return bg, true
+	return rgb{0x07, 0x08, 0x0a}, true
 }
 
 func render(size int, full bool, scale float64) *image.NRGBA {
@@ -122,57 +119,9 @@ func renderWH(w, h, size int, full bool, scale float64) *image.NRGBA {
 	return img
 }
 
-// edge returns where the side n of strut k meets the circle of radius r.
-func edge(k int, n, r float64) (float64, float64) {
-	a := strutAngles[k%len(strutAngles)] * math.Pi / 180
-	ux, uy := math.Cos(a), math.Sin(a)
-	t := math.Sqrt(r*r - n*n)
-	return cx + ux*t - uy*n, cy + uy*t + ux*n
-}
-
-// mirrorPath outlines the mirror pieces between neighbouring struts: out
-// along one strut's side, round the rim, back along the next strut, round
-// the hub. y points down, so increasing angle is clockwise (sweep 1).
-func mirrorPath() string {
-	var b strings.Builder
-	lo, hi := strutOff-strutW/2, strutOff+strutW/2
-	for k := range strutAngles {
-		x0, y0 := edge(k, hi, rHub)
-		x1, y1 := edge(k, hi, rMirror)
-		x2, y2 := edge(k+1, lo, rMirror)
-		x3, y3 := edge(k+1, lo, rHub)
-		fmt.Fprintf(&b, "M%.2f %.2fL%.2f %.2fA%g %g 0 0 1 %.2f %.2fL%.2f %.2fA%g %g 0 0 0 %.2f %.2fZ",
-			x0, y0, x1, y1, rMirror, rMirror, x2, y2, x3, y3, rHub, rHub, x0, y0)
-	}
-	return b.String()
-}
-
-// svg writes the same mark as a vector icon.
-func svg() string {
-	var b strings.Builder
-	b.WriteString(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <!-- Roman's 2.4 m silver primary mirror, the secondary's shadow and its six struts. Drawn by tools/icon; edit there. -->
-  <defs>
-    <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="12" y1="10" x2="52" y2="56">
-      <stop offset="0" stop-color="#ffffff"/><stop offset="0.4" stop-color="#c4cbd4"/><stop offset="1" stop-color="#5a6370"/>
-    </linearGradient>
-  </defs>
-  <rect width="64" height="64" rx="14" fill="#07080a"/>
-`)
-	// The mirror as six pieces between the struts, so the shape itself is
-	// the mirror (web/pfp.js clips pictures to the first group).
-	fmt.Fprintf(&b, "  <g fill=\"url(#g)\">\n    <path d=\"%s\"/>\n", mirrorPath())
-	b.WriteString("  </g>\n</svg>\n")
-	return b.String()
-}
-
 func main() {
 	out := flag.String("o", "web", "output directory")
 	flag.Parse()
-	if err := os.WriteFile(filepath.Join(*out, "icon.svg"), []byte(svg()), 0o644); err != nil {
-		log.Fatal(err)
-	}
-	fmt.Println("icon.svg")
 	for _, s := range []struct {
 		name  string
 		size  int

@@ -1,8 +1,8 @@
 // @ts-check
-// Avatars: Roman's 18 WFI detectors at their real positions, with a
+// Avatars: the logo's 18 mirror segments (Roman's 18 detectors), with a
 // pattern lit from the handle, so every person gets their own mark.
 
-/** @type {[number, number][]} centre x, centre y (64-unit space), the real detector positions (STScI pysiaf) */
+/** @type {[number, number][]} centre x, centre y (64-unit space), the real detector positions, as in icon.svg */
 const SEG = [[11.84, 20.95], [11.79, 29.72], [11.73, 37.43], [19.89, 24.89], [19.87, 33.61], [19.86, 41.39], [27.98, 26.53], [27.95, 35.23], [27.94, 43.03], [36.07, 26.53], [36.05, 35.25], [36.03, 43.05], [44.16, 24.96], [44.14, 33.69], [44.12, 41.46], [52.23, 21.07], [52.23, 29.83], [52.27, 37.55]];
 
 /** FNV-1a. @param {string} s */
