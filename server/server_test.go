@@ -122,3 +122,20 @@ func getJSON(t *testing.T, url string, v any) {
 		t.Fatal(err)
 	}
 }
+
+// A frame the server let go answers 410, never cached: a cached 410 kept the
+// page from getting tiles back after it reopened the frame.
+func TestGoneIsNotCached(t *testing.T) {
+	ts := httptest.NewServer(New(&source.Images{Root: t.TempDir()}))
+	defer ts.Close()
+	for _, u := range []string{"/api/tile/nope~x/0/0/0", "/api/pixel/nope~x?x=1&y=1"} {
+		r, err := http.Get(ts.URL + u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		if r.StatusCode != http.StatusGone || r.Header.Get("Cache-Control") != "no-store" {
+			t.Errorf("%s: %d, Cache-Control %q", u, r.StatusCode, r.Header.Get("Cache-Control"))
+		}
+	}
+}

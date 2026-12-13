@@ -31,6 +31,7 @@ i { font-style: normal; font-weight: var(--w-regular); color: var(--accent); }
   background: transparent; color: var(--text); cursor: pointer; transition: background var(--t-fast) var(--ease); }
 .field:hover { background: var(--accent-soft); }
 .field .chev { color: var(--text-dim); flex: none; margin-top: 2px; }
+.field .mapi { color: var(--text-dim); flex: none; }
 .title { font: 500 14px/32px var(--font-display); letter-spacing: 0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pill { display: inline-flex; align-items: center; height: 32px; padding: 0 var(--s4); border: 0; border-radius: var(--r); background: var(--accent);
   color: var(--accent-ink); font-weight: var(--w-medium); cursor: pointer; transition: filter var(--t-fast) var(--ease); }
@@ -117,7 +118,7 @@ input[type=range]:focus-visible::-webkit-slider-thumb, input[type=range]:active:
 .row-acts { display: flex; justify-content: space-between; margin-top: var(--s5); font-size: var(--fs-s); }
 .caption { position: sticky; bottom: calc(-1 * var(--s5)); margin: var(--s5) 0 0; padding: var(--s3) 0 var(--s5); min-height: 64px;
   color: var(--text-dim); font-size: var(--fs-s); line-height: 1.55; border-top: 1px solid var(--hair);
-  background: linear-gradient(to top, var(--bg) 60%, transparent); }
+  background: var(--bg); box-shadow: 0 -16px 16px -8px var(--bg); }
 
 /* geek: the pipeline as equations */
 .eqs { list-style: none; margin: 0; padding: 0; counter-reset: eq; }
@@ -289,7 +290,9 @@ a.text { text-decoration: none; }
   #app.viewing #panel, #app.viewing #foot { display: none; }
   .acts { gap: var(--s3); }
   #btnShare { display: none; }
-  .picker-body { display: block; overflow-y: auto; }
+  /* the map first: on a phone the list would push it below the fold */
+  .picker-body { display: flex; flex-direction: column; overflow-y: auto; }
+  .picker-body .dsright { order: -1; margin-bottom: var(--s5); }
   .sheet-head { padding: var(--s4); }
   .picker-body { padding: 0 var(--s4) var(--s4); }
 }
@@ -314,27 +317,44 @@ a.text { text-decoration: none; }
 .skymap .grat.zero { stroke: var(--hair-hi); }
 .skymap .mw { fill: none; stroke: rgba(233, 196, 106, 0.16); stroke-width: 4; stroke-linecap: round; vector-effect: non-scaling-stroke; }
 .skymap .ecl { fill: none; stroke: var(--hair-hi); stroke-width: 1; stroke-dasharray: 2 4; vector-effect: non-scaling-stroke; }
-.skymap .lab { fill: var(--text-faint); font: 5.5px var(--font-ui); }
+.skymap .lab { fill: var(--text-faint); font: 7px var(--font-ui); }
 .skymap svg[viewBox^="0 "] .lab { font-size: 9.5px; }
 .skymap .mwl { fill: rgba(233, 196, 106, 0.55); }
 .skymap .ds { cursor: pointer; outline: none; }
 .skymap .ds .hit { fill: transparent; }
 .skymap .ds .ring { fill: none; stroke: var(--accent); stroke-width: 1.2; vector-effect: non-scaling-stroke; transition: r var(--t-fast) var(--ease); }
 .skymap .ds.syn .ring { stroke: var(--warn); }
-.skymap .ds:hover .ring, .skymap .ds:focus-visible .ring { r: 5; }
-.skymap .ds .dl { fill: var(--text-dim); font: 6px var(--font-ui); }
+.skymap .ds:hover .ring, .skymap .ds:focus-visible .ring, .skymap .ds.hint .ring { r: 5; }
+.skymap .ds.cur .ring { fill: var(--accent); }
+.skymap .ds.hint .dl, .skymap .ds.cur .dl { fill: var(--text); }
+.skymap .ds .dl { fill: var(--text-dim); font: 9px var(--font-ui); }
 .skymap .ds:hover .dl { fill: var(--text); }
 .skymap .reg { cursor: pointer; outline: none; }
 .skymap .reg path { fill: rgba(255, 255, 255, 0.012); stroke: var(--hair-hi); stroke-width: 1; vector-effect: non-scaling-stroke; transition: fill var(--t-fast) var(--ease); }
-.skymap .reg.ready path { fill: rgba(255, 255, 255, 0.10); }
+.skymap .reg.ready path { fill: rgba(255, 255, 255, 0.26); }
 .skymap .reg.has path { fill: var(--accent-soft); }
-.skymap .reg:hover path, .skymap .reg:focus-visible path { fill: rgba(255, 255, 255, 0.08); stroke: var(--text-dim); }
+.skymap .reg:hover path, .skymap .reg:focus-visible path { fill: rgba(255, 255, 255, 0.14); stroke: var(--text-dim); }
+.skymap .reg.ready:hover path, .skymap .reg.ready:focus-visible path { fill: rgba(255, 255, 255, 0.36); }
 .skymap .reg.sel path { stroke: var(--accent); stroke-width: 1.5; }
 .skymap .reg .dot { fill: var(--accent); }
 .skymap .reg .rl { fill: var(--text-faint); font: 10px var(--font-ui); pointer-events: none; }
 .skymap .scale line, .skymap .compass line { stroke: var(--text-dim); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .sky-bar button { white-space: nowrap; }
 .sky-bar { display: flex; gap: var(--s4); align-items: baseline; font-size: var(--fs-s); color: var(--text-faint); margin-top: var(--s1); }
+.sky-note { display: flex; flex-wrap: wrap; gap: 2px var(--s3); }
+.sky-note .key { display: inline-block; width: 9px; height: 9px; margin-right: 5px; vertical-align: -1px; border: 1px solid var(--hair-hi); }
+.sky-note .key.ready { background: rgba(255, 255, 255, 0.26); }
+.sky-note .key.has { background: var(--accent-soft); border-color: var(--accent); }
+.skymap.local svg { cursor: grab; touch-action: pan-y; }
+.skymap.local svg.zoomed { touch-action: none; }
+.skymap.local svg:active { cursor: grabbing; }
+.skymap svg.zoomed .lab { font-size: calc(9.5px * var(--k, 1)); }
+.skymap svg.zoomed .rl { font-size: calc(10px * var(--k, 1)); }
+.skymap svg.zoomed .dot { r: calc(2.2px * var(--k, 1)); }
+.skymap svg.zoomed .scale, .skymap svg.zoomed .compass { display: none; }
+.sky-zoom { position: absolute; top: var(--s2); left: var(--s2); display: flex; flex-direction: column; gap: 2px; z-index: 1; }
+.sky-zoom button { width: 28px; height: 28px; border: 1px solid var(--hair); background: var(--sheet); color: var(--text-dim); font-size: 15px; line-height: 1; cursor: pointer; }
+.sky-zoom button:hover { color: var(--text); border-color: var(--hair-hi); }
 .sky-tip { position: absolute; z-index: 2; width: 200px; pointer-events: none; background: var(--sheet); border: 1px solid var(--hair);
   padding: var(--s2); display: grid; gap: 2px; font-size: var(--fs-s); color: var(--text-dim); }
 .sky-tip img { width: 100%; height: auto; display: block; margin-bottom: var(--s1); background: #000; }

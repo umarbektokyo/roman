@@ -4,6 +4,7 @@
 //     30° grid, the Milky Way (b = 0) and the ecliptic. Each dataset is a mark.
 //   one dataset: a flat local view (north up, east left) with every region's
 //     outline. Hovering a region shows the newest gallery picture made there.
+//     Wheel or pinch zooms, drag moves, so hundreds of small cells stay usable.
 // It shows the footprints of the data this server has, not Roman's survey plan.
 
 const D2R = Math.PI / 180;
@@ -64,7 +65,7 @@ function decLabel(dec, step) {
 export class SkyMap {
   /**
    * @param {HTMLElement} box
-   * @param {{onDataset:(id:string)=>void, onRegion:(id:string, add:boolean)=>void, onOpen:(id:string)=>void}} cb
+   * @param {{onDataset:(id:string)=>void, onRegion:(id:string, add:boolean)=>void, onOpen:(id:string)=>void, onWhole?:()=>void}} cb
    */
   constructor(box, cb) {
     this.box = box;
@@ -73,17 +74,107 @@ export class SkyMap {
     /** @type {string|null} */ this.focus = null;
     /** @type {string|null} */ this.sel = null;
     /** @type {Record<string, SkyCell>} */ this.cells = {};
+    /** dataset marked as the current one on the whole sky @type {string|null} */ this.current = null;
+    /** the local view's full extent, and what is shown of it: x, y, w, h */
+    this.base = [0, 0, 1, 1];
+    this.vb = [0, 0, 1, 1];
     box.classList.add('skymap');
-    box.innerHTML = '<svg></svg><div class="sky-tip" hidden></div><div class="sky-bar"><button class="text" data-whole>← whole sky</button><span class="sky-note"></span></div>';
+    box.innerHTML = `<svg></svg><div class="sky-tip" hidden></div>
+      <div class="sky-zoom" hidden><button type="button" class="icon" data-z="in" title="Zoom in (+)" aria-label="Zoom in">+</button><button type="button" class="icon" data-z="out" title="Zoom out (−)" aria-label="Zoom out">−</button><button type="button" class="icon" data-z="fit" title="Show all (0)" aria-label="Show all">⤢</button></div>
+      <div class="sky-bar"><button type="button" class="text" data-whole>← whole sky</button><span class="sky-note"></span></div>`;
     this.svg = /** @type {SVGSVGElement} */ (box.querySelector('svg'));
     this.tip = /** @type {HTMLElement} */ (box.querySelector('.sky-tip'));
     this.note = /** @type {HTMLElement} */ (box.querySelector('.sky-note'));
-    /** @type {HTMLButtonElement} */ (box.querySelector('[data-whole]')).onclick = () => this.show(null);
+    this.zoomBox = /** @type {HTMLElement} */ (box.querySelector('.sky-zoom'));
+    /** @type {HTMLButtonElement} */ (box.querySelector('[data-whole]')).onclick = () => this.cb.onWhole ? this.cb.onWhole() : this.show(null);
+    this.zoomBox.querySelectorAll('button').forEach((b) => {
+      b.onclick = () => { const z = /** @type {HTMLElement} */ (b).dataset.z; z === 'fit' ? this.fit() : this.zoomBy(z === 'in' ? 0.6 : 1 / 0.6); };
+    });
     this.svg.addEventListener('pointerleave', () => { this.tip.hidden = true; });
+    this.#panZoom();
+  }
+
+  get local() { return !!this.focus; }
+
+  /** Zoom the local view about a point (svg units; default the middle). @param {number} f below 1 zooms in @param {number[]} [at] */
+  zoomBy(f, at) {
+    if (!this.focus) return;
+    const [x, y, w, h] = this.vb, [, , bw] = this.base;
+    const nw = Math.min(Math.max(w * f, bw / 40), bw * 1.2), k = nw / w;
+    const [ax, ay] = at || [x + w / 2, y + h / 2];
+    this.#setVB([ax - (ax - x) * k, ay - (ay - y) * k, w * k, h * k]);
+  }
+
+  /** Show the whole local view again. */
+  fit() { if (this.focus) this.#setVB(this.base); }
+
+  /** @param {number[]} vb */
+  #setVB(vb) {
+    this.vb = vb.slice();
+    this.svg.setAttribute('viewBox', vb.map((v) => v.toFixed(2)).join(' '));
+    const zoomed = vb[2] < this.base[2] * 0.98;
+    this.svg.classList.toggle('zoomed', zoomed);
+    // text and marks keep their size on screen as you zoom
+    this.svg.style.setProperty('--k', String(vb[2] / this.base[2]));
+  }
+
+  /** screen px → svg units, for the current viewBox. @param {number} cx @param {number} cy */
+  #toSvg(cx, cy) {
+    const m = this.svg.getScreenCTM();
+    if (!m) return [0, 0];
+    const p = new DOMPoint(cx, cy).matrixTransform(m.inverse());
+    return [p.x, p.y];
+  }
+
+  #panZoom() {
+    const svg = this.svg;
+    /** @type {Map<number, {x:number, y:number}>} */ const pts = new Map();
+    let moved = 0, pinch = 0;
+    svg.addEventListener('wheel', (e) => {
+      if (!this.focus) return;
+      e.preventDefault();
+      this.zoomBy(Math.exp(e.deltaY * (e.deltaMode ? 0.05 : 0.0015)), this.#toSvg(e.clientX, e.clientY));
+    }, { passive: false });
+    svg.addEventListener('pointerdown', (e) => {
+      if (!this.focus || e.button > 0) return;
+      pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      moved = 0;
+      if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch = Math.hypot(a.x - b.x, a.y - b.y); }
+    });
+    svg.addEventListener('pointermove', (e) => {
+      const p = pts.get(e.pointerId);
+      if (!p || !this.focus) return;
+      if (pts.size === 1) {
+        const dx = e.clientX - p.x, dy = e.clientY - p.y;
+        moved += Math.abs(dx) + Math.abs(dy);
+        if (moved > 4) {
+          if (!svg.hasPointerCapture(e.pointerId)) svg.setPointerCapture(e.pointerId);
+          const r = svg.getBoundingClientRect(), s = Math.max(this.vb[2] / r.width, this.vb[3] / r.height);
+          this.#setVB([this.vb[0] - dx * s, this.vb[1] - dy * s, this.vb[2], this.vb[3]]);
+          this.tip.hidden = true;
+        }
+      } else if (pts.size === 2) {
+        const [a, b] = [...pts.values()];
+        const others = a === p ? b : a;
+        const d = Math.hypot(e.clientX - others.x, e.clientY - others.y);
+        if (pinch && d) this.zoomBy(pinch / d, this.#toSvg((e.clientX + others.x) / 2, (e.clientY + others.y) / 2));
+        pinch = d;
+        moved = 99;
+      }
+      p.x = e.clientX; p.y = e.clientY;
+    });
+    const up = (/** @type {PointerEvent} */ e) => { pts.delete(e.pointerId); if (pts.size < 2) pinch = 0; };
+    svg.addEventListener('pointerup', up);
+    svg.addEventListener('pointercancel', up);
+    // a drag is not a click on the region it ended on
+    svg.addEventListener('click', (e) => { if (moved > 4) { e.stopPropagation(); e.preventDefault(); } }, true);
   }
 
   /** @param {SkyDataset[]} ds */
   setDatasets(ds) { this.datasets = ds.filter((d) => d.regions.some((r) => r.sky?.length)); }
+
+  /** Light up a dataset's mark on the whole sky (hovering its name). @param {string|null} id */
+  hint(id) { this.svg.querySelectorAll('.ds').forEach((el) => el.classList.toggle('hint', /** @type {any} */ (el).dataset.d === id)); }
 
   /** @param {Record<string, SkyCell>} cells */
   setCells(cells) { this.cells = cells || {}; if (this.focus) this.#local(); }
@@ -94,6 +185,10 @@ export class SkyMap {
     this.sel = sel;
     this.tip.hidden = true;
     /** @type {HTMLElement} */ (this.box.querySelector('[data-whole]')).hidden = !this.focus;
+    this.zoomBox.hidden = !this.focus;
+    this.box.classList.toggle('local', !!this.focus);
+    this.svg.style.removeProperty('--k');
+    this.svg.classList.remove('zoomed');
     if (this.focus) this.#local(); else this.#whole();
   }
 
@@ -137,7 +232,7 @@ export class SkyMap {
       const pts = d.regions.flatMap((r) => r.sky || []);
       const c = centroid(pts), [x, y] = P(c[0], c[1]);
       const lab = d.title.length > 30 ? d.title.slice(0, 29) + '…' : d.title;
-      g += `<g class="ds${d.synthetic ? ' syn' : ''}" data-d="${d.id}" tabindex="0" role="button" aria-label="${esc(d.title)}">
+      g += `<g class="ds${d.synthetic ? ' syn' : ''}${d.id === this.current ? ' cur' : ''}" data-d="${d.id}" tabindex="0" role="button" aria-label="${esc(d.title)}">
         <circle cx="${x}" cy="${y}" r="9" class="hit"/><circle cx="${x}" cy="${y}" r="3.2" class="ring"/>
         <text class="dl" x="${x + 8}" y="${y - 6}">${esc(lab)}</text></g>`;
     }
@@ -148,11 +243,11 @@ export class SkyMap {
     this.svg.querySelectorAll('.ds .dl').forEach((t) => {
       const x = +(/** @type {any} */ (t).getAttribute('x')), y = +(/** @type {any} */ (t).getAttribute('y'));
       let yy = y;
-      while (seen.some(([a, b]) => Math.abs(a - x) < 60 && Math.abs(b - yy) < 8)) yy += 9;
+      while (seen.some(([a, b]) => Math.abs(a - x) < 110 && Math.abs(b - yy) < 10)) yy += 11;
       seen.push([x, yy]);
       t.setAttribute('y', String(yy));
     });
-    this.note.textContent = this.datasets.length ? 'footprints of the data here · click one' : 'no data with sky positions yet';
+    this.note.textContent = this.datasets.length ? 'where the data here was taken · click a ring to see its regions' : 'no data with sky positions yet';
     this.svg.querySelectorAll('.ds').forEach((el) => {
       const id = /** @type {any} */ (el).dataset.d;
       const go = () => { this.cb.onDataset(id); };
@@ -205,11 +300,17 @@ export class SkyMap {
     const bl = bar * k;
     g += `<g class="scale"><line x1="${W - bl - 10}" x2="${W - 10}" y1="14" y2="14"/><text class="lab" x="${W - 10}" y="10" text-anchor="end">${bar < 1 ? Math.round(bar * 60) + '′' : bar + '°'}</text></g>`;
     g += `<g class="compass" transform="translate(${W - 26} ${H - 28})"><text class="lab" x="0" y="-8" text-anchor="middle">N</text><line x1="0" y1="-5" x2="0" y2="9"/><line x1="0" y1="9" x2="-14" y2="9"/><text class="lab" x="-18" y="12" text-anchor="end">E</text></g>`;
-    this.svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    const keep = this.svg.dataset.focus === d.id && this.svg.classList.contains('zoomed') ? this.vb : null;
+    this.svg.dataset.focus = d.id;
+    this.base = [0, 0, W, H];
     this.svg.innerHTML = g;
+    this.#setVB(keep || this.base);
     const posts = Object.values(this.cells).reduce((a, c) => a + c.n, 0);
     const ready = regs.filter((r) => r.ready).length;
-    this.note.textContent = `${d.title} · ${regs.length} region${regs.length === 1 ? '' : 's'}${ready ? ` · ${ready} ready (filled)` : ''} · ${posts} picture${posts === 1 ? '' : 's'} · north up, east left${regs.length > 1 ? ' · shift-click to join up to 9' : ''}`;
+    this.note.innerHTML = `<span>${regs.length} region${regs.length === 1 ? '' : 's'}</span>`
+      + (ready ? `<span><i class="key ready"></i>${ready} downloaded, open in seconds</span>` : '')
+      + (posts ? `<span><i class="key has"></i>${posts} picture${posts === 1 ? '' : 's'} made</span>` : '')
+      + `<span>${regs.length > 30 ? 'scroll or pinch to zoom · ' : ''}click to choose, double-click to open${regs.length > 1 ? ' · shift-click joins up to 9' : ''}</span>`;
     this.select(this.sel);
     this.svg.querySelectorAll('.reg').forEach((el) => {
       const id = /** @type {any} */ (el).dataset.r;

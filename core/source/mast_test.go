@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The fixture is a real MAST response (program 1083, Orion), trimmed.
@@ -66,5 +68,52 @@ func TestMASTListAndToken(t *testing.T) {
 	m.Token = func() string { return "x" }
 	if _, err := m.Fetch(context.Background(), "roman-orion", regs[0].ID, nil); err == nil || !strings.Contains(err.Error(), "refused") {
 		t.Errorf("fetch with a bad token: %v", err)
+	}
+}
+
+// A stale cached list answers at once; MAST is asked again in the background.
+func TestMASTStaleIndexServedAtOnce(t *testing.T) {
+	raw, _ := os.ReadFile("testdata/mast_roman_1083.json")
+	asked := make(chan struct{}, 8)
+	release := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked <- struct{}{}
+		<-release // MAST is slow today
+		w.Write(raw)
+	}))
+	defer ts.Close()
+	defer close(release)
+	root := t.TempDir()
+	p := mastPrograms[0].Proposal
+	path := filepath.Join(root, p+".json")
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * indexTTL)
+	os.Chtimes(path, old, old)
+	m := &MAST{Root: root, API: ts.URL}
+	done := make(chan []Region, 1)
+	go func() {
+		regs, _ := m.ListRegions(context.Background(), mastPrograms[0].ID)
+		done <- regs
+	}()
+	select {
+	case regs := <-done:
+		if len(regs) == 0 {
+			t.Fatal("no regions from the stale list")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("waited for MAST although a cached list was there")
+	}
+	select {
+	case <-asked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stale list was not refreshed in the background")
+	}
+	m.ListRegions(context.Background(), mastPrograms[0].ID) // a second ask while refreshing does not start another
+	select {
+	case <-asked:
+		t.Fatal("refreshed twice at once")
+	case <-time.After(100 * time.Millisecond):
 	}
 }

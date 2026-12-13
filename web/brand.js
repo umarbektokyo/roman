@@ -1,5 +1,5 @@
 // @ts-check
-// The mark follows the telescope: Roman's 18 detectors, or Webb's 18 hexagonal
+// The mark follows the telescope: Roman's silver primary with its six struts, or Webb's 18 hexagonal
 // mirrors. People pick one in Settings; the editor shows the open data's own.
 
 /** @type {Record<string, {name: string, icon: string}>} */

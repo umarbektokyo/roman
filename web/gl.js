@@ -142,7 +142,7 @@ export function weights(hues, on) {
 /**
  * @typedef {{z:number,w:number,h:number}} LevelInfo
  * @typedef {{key:string,w:number,h:number,channels:{filter:string}[],levels:LevelInfo[],tileSize:number,scales:number[],stats:any[]}} FrameInfo
- * @typedef {{tex:WebGLTexture|null, state:'loading'|'ready'|'error', used:number, z:number, x:number, y:number, layer:string}} Tile
+ * @typedef {{tex:WebGLTexture|null, state:'loading'|'ready'|'error', used:number, z:number, x:number, y:number, layer:string, tries?:number, retryAt?:number}} Tile
  */
 
 export class Viewer {
@@ -192,6 +192,10 @@ export class Viewer {
     /** true until the user pans or zooms; a resize then re-fits */
     this.fitted = false;
     /** @type {() => void} */ this.onView = () => {};
+    /** Called once when the server no longer holds this frame (410); call resume() when it does again. */
+    /** @type {() => void} */ this.onGone = () => {};
+    /** true while the server has dropped the frame: no tile requests until resume() */
+    this.gone = false;
     this.raf = 0;
     new ResizeObserver(() => this.#resize()).observe(canvas);
     this.#resize();
@@ -238,8 +242,20 @@ export class Viewer {
     this.tiles.clear();
     this.queue = [];
     this.bytes = 0;
+    this.gone = false;
+    this.reopened = 0;
     this.info = info;
     this.fit();
+  }
+
+  /** The server holds the frame again (maybe under a new epoch): retry what failed. @param {FrameInfo} [info] */
+  resume(info) {
+    if (info && this.info && info.key === this.info.key) this.info.epoch = info.epoch;
+    this.gone = false;
+    this.reopened = (this.reopened || 0) + 1; // new tile URLs: the browser may hold the 410s
+    for (const [k, t] of this.tiles) if (t.state !== 'ready') this.tiles.delete(k);
+    this.queue = this.queue.filter((k) => this.tiles.has(k));
+    this.request();
   }
 
   /** Uniform values derived from params; see app.js toUniforms. @param {any} u */
@@ -320,6 +336,11 @@ export class Viewer {
   #want(z, x, y, layer = '') {
     const k = `${layer}${z}/${x}/${y}`;
     const t = this.tiles.get(k);
+    if (t && t.state === 'error' && !this.gone && performance.now() >= (t.retryAt || 0)) {
+      t.state = 'loading'; // failed before: try again, with backoff
+      this.queue.push(k);
+      this.#pump();
+    }
     if (t) { t.used = this.frameCount; return t; }
     this.tiles.set(k, { tex: null, state: 'loading', used: this.frameCount, z, x, y, layer });
     this.queue.push(k);
@@ -328,10 +349,13 @@ export class Viewer {
   }
 
   #pump() {
-    while (this.inflight < 6 && this.queue.length) {
+    while (this.inflight < 6 && this.queue.length && !this.gone) {
       const k = /** @type {string} */ (this.queue.shift());
       const t = this.tiles.get(k);
       if (!t || !this.info) continue;
+      // zoomed or panned past it before its turn came: drop it, so the tiles on
+      // screen now are not stuck behind a queue of ones nobody sees
+      if (t.used < this.frameCount - 1) { this.tiles.delete(k); continue; }
       this.inflight++;
       const info = this.info;
       const signal = this.abort.signal;
@@ -340,8 +364,17 @@ export class Viewer {
       if (q8) qs.set('q', '8');
       if (t.layer) qs.set('layer', t.layer);
       if (info.epoch) qs.set('e', String(info.epoch));
+      if (this.reopened) qs.set('r', String(this.reopened));
       fetch(`/api/tile/${encodeURIComponent(info.key)}/${t.z}/${t.x}/${t.y}?${qs}`, { signal })
-        .then((r) => { if (!r.ok) throw new Error(`tile ${r.status}`); return r.arrayBuffer(); })
+        .then((r) => {
+          if (r.status === 410 && this.info === info) { // the server let the frame go (memory, restart)
+            t.state = 'error';
+            if (!this.gone) { this.gone = true; this.onGone(); }
+            throw Object.assign(new Error('gone'), { name: 'AbortError' });
+          }
+          if (!r.ok) throw new Error(`tile ${r.status}`);
+          return r.arrayBuffer();
+        })
         .then((buf) => {
           if (this.info !== info) return;
           const gl = this.gl;
@@ -365,7 +398,13 @@ export class Viewer {
           this.#evict();
           this.request();
         })
-        .catch((e) => { if (e.name !== 'AbortError') t.state = 'error'; })
+        .catch((e) => {
+          if (e.name === 'AbortError') return;
+          t.state = 'error';
+          t.tries = (t.tries || 0) + 1;
+          t.retryAt = performance.now() + Math.min(30000, 1000 * 2 ** t.tries);
+          setTimeout(() => this.request(), Math.min(30000, 1000 * 2 ** t.tries) + 50);
+        })
         .finally(() => { this.inflight--; this.#pump(); });
     }
   }
@@ -373,7 +412,10 @@ export class Viewer {
   #evict() {
     if (this.tiles.size <= this.maxTiles) return;
     const top = this.info ? this.info.levels.length - 1 : 0;
-    const old = [...this.tiles.entries()].filter(([, t]) => t.state === 'ready' && t.z !== top).sort((a, b) => a[1].used - b[1].used);
+    // never what is on screen now: on a big screen the visible tiles alone can
+    // pass the cap, and evicting them showed the coarsest level until reload
+    const now = this.frameCount;
+    const old = [...this.tiles.entries()].filter(([, t]) => t.state === 'ready' && t.z !== top && t.used < now - 1).sort((a, b) => a[1].used - b[1].used);
     for (const [k, t] of old.slice(0, this.tiles.size - this.maxTiles)) {
       if (t.tex) this.gl.deleteTexture(t.tex);
       this.tiles.delete(k);

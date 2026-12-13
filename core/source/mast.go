@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net"
 	"net/http"
@@ -33,8 +34,9 @@ type MAST struct {
 	Token  func() string
 	API    string // default https://mast.stsci.edu
 
-	mu    sync.Mutex
-	index map[string]*mastIndex // by proposal
+	mu         sync.Mutex
+	index      map[string]*mastIndex // by proposal
+	refreshing map[string]bool       // proposals being re-asked in the background
 
 	// Downloads are limited (each cell is 0.5 to 0.8 GB in memory while it
 	// arrives); cells already on disk never wait behind them.
@@ -124,6 +126,13 @@ func (m *MAST) program(id string) (mastProgram, bool) {
 
 // load returns a program's cell index: memory, then disk (if younger than
 // 6 hours), then MAST. A stale disk copy is used if MAST can't be reached.
+// indexTTL is how long a program's file list counts as fresh.
+const indexTTL = 6 * time.Hour
+
+// load returns a program's file list. A stale list is still returned at once
+// and refreshed in the background: asking MAST takes up to a minute, and
+// nobody should stare at an empty picker for that. Only a program never seen
+// before waits for MAST.
 func (m *MAST) load(ctx context.Context, proposal string) (*mastIndex, error) {
 	m.mu.Lock()
 	if m.index == nil {
@@ -131,30 +140,60 @@ func (m *MAST) load(ctx context.Context, proposal string) (*mastIndex, error) {
 	}
 	ix := m.index[proposal]
 	m.mu.Unlock()
-	if ix != nil && time.Since(ix.Fetched) < 6*time.Hour {
-		return ix, nil
-	}
-	path := filepath.Join(m.Root, proposal+".json")
-	raw, err := os.ReadFile(path)
-	fetched := time.Time{}
-	if fi, e := os.Stat(path); e == nil {
-		fetched = fi.ModTime()
-	}
-	if err != nil || time.Since(fetched) > 6*time.Hour {
-		fresh, ferr := m.query(ctx, proposal)
-		if ferr == nil {
-			raw, fetched, err = fresh, time.Now(), nil
-			os.MkdirAll(m.Root, 0o755)
-			writeAtomic(path, fresh)
-		} else if err != nil {
-			return nil, ferr
+	if ix == nil {
+		path := filepath.Join(m.Root, proposal+".json")
+		if raw, err := os.ReadFile(path); err == nil {
+			if p, err := parseMASTIndex(raw); err == nil {
+				if fi, e := os.Stat(path); e == nil {
+					p.Fetched = fi.ModTime()
+				}
+				ix = p
+				m.mu.Lock()
+				m.index[proposal] = ix
+				m.mu.Unlock()
+			}
 		}
 	}
-	ix, err = parseMASTIndex(raw)
+	if ix == nil {
+		return m.refresh(ctx, proposal)
+	}
+	if time.Since(ix.Fetched) > indexTTL {
+		m.mu.Lock()
+		if m.refreshing == nil {
+			m.refreshing = map[string]bool{}
+		}
+		busy := m.refreshing[proposal]
+		m.refreshing[proposal] = true
+		m.mu.Unlock()
+		if !busy {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+				defer cancel()
+				if _, err := m.refresh(ctx, proposal); err != nil {
+					log.Printf("mast: refreshing %s: %v (keeping the old list)", proposal, err)
+				}
+				m.mu.Lock()
+				delete(m.refreshing, proposal)
+				m.mu.Unlock()
+			}()
+		}
+	}
+	return ix, nil
+}
+
+// refresh asks MAST for a program's files now and caches the answer.
+func (m *MAST) refresh(ctx context.Context, proposal string) (*mastIndex, error) {
+	raw, err := m.query(ctx, proposal)
 	if err != nil {
 		return nil, err
 	}
-	ix.Fetched = fetched
+	ix, err := parseMASTIndex(raw)
+	if err != nil {
+		return nil, err
+	}
+	ix.Fetched = time.Now()
+	os.MkdirAll(m.Root, 0o755)
+	writeAtomic(filepath.Join(m.Root, proposal+".json"), raw)
 	m.mu.Lock()
 	m.index[proposal] = ix
 	m.mu.Unlock()

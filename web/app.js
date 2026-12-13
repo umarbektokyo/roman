@@ -760,6 +760,53 @@ function load(dataset, region, recipe, retry = 0) {
   };
 }
 
+/**
+ * The server keeps only so many frames in memory (and forgets them all on a
+ * restart). When it has let ours go, open it again quietly, without touching
+ * the view or the recipe, and carry on. One at a time; resolves true when back.
+ * @type {Promise<boolean>|null}
+ */
+let reopening = null;
+function reopen() {
+  if (reopening) return reopening;
+  const fi = info;
+  if (!fi) return Promise.resolve(false);
+  const slow = setTimeout(() => toast('Reopening this picture on the server…'), 1200);
+  reopening = new Promise((resolve) => {
+    let tries = 0;
+    const go = () => {
+      const src = new EventSource(`/api/load?dataset=${encodeURIComponent(fi.dataset.id)}&region=${encodeURIComponent(fi.region.id)}`);
+      const done = (/** @type {boolean} */ ok, /** @type {any} */ nfi) => {
+        src.close();
+        clearTimeout(slow);
+        reopening = null;
+        if (ok && info === fi) { info.epoch = nfi.epoch; viewer.resume(nfi); }
+        else if (!ok) toast('Lost this picture on the server. Open it again from the sky map.');
+        resolve(ok);
+      };
+      src.addEventListener('ready', (e) => done(true, JSON.parse(/** @type {MessageEvent} */ (e).data)));
+      src.addEventListener('fail', () => done(false, null));
+      src.onerror = () => { src.close(); if (++tries < 10) setTimeout(go, 1500); else done(false, null); };
+    };
+    go();
+  });
+  return reopening;
+}
+let reopenedAt = 0, reopenRun = 0;
+viewer.onGone = () => {
+  // reopened just now and gone again at once: something else is wrong, stop
+  reopenRun = performance.now() - reopenedAt < 20000 ? reopenRun + 1 : 0;
+  if (reopenRun >= 3) { toast('The server keeps losing this picture. Reload the page to try again.'); return; }
+  reopen().then((ok) => { if (ok) reopenedAt = performance.now(); });
+};
+
+/** fetch against the open frame: if the server has let it go (410), reopen it and try once more. @param {() => string} url @param {RequestInit} [opt] */
+async function frameFetch(url, opt) {
+  let r = await fetch(url(), opt).catch(() => null);
+  if (r && r.status === 410 && await reopen()) r = await fetch(url(), opt).catch(() => null);
+  return r;
+}
+
 /** @param {any} fi @param {any} recipe */
 function ready(fi, recipe) {
   info = fi;
@@ -836,7 +883,15 @@ const sky = new SkyMap($('#skyMap'), {
   onDataset: (id) => { const d = datasets.find((x) => x.id === id); if (d) selectDataset(d); },
   onRegion: (id, add) => { selRegion = add ? joinRegion(selRegion, id) : id; redrawDetail(); },
   onOpen: (id) => { if (pickDs) load(pickDs.id, id); },
+  onWhole: () => showWholeSky(),
 });
+/** The whole sky, with the list's dataset marked; the detail says what to do. */
+function showWholeSky() {
+  sky.current = pickDs?.id || null;
+  sky.show(null);
+  $$('#dsList button').forEach((b) => b.setAttribute('aria-current', String(b.dataset.id === pickDs?.id)));
+  if (!pickDs) $('#dsDetail').innerHTML = '<h3>Where should we look?</h3><p>Each ring on the map is a place Roman has photographed. Click one, or a name in the list, to see its patches of sky.</p>';
+}
 let redrawDetail = () => {};
 const MAX_JOIN = 9; // core/source.MaxCells
 /** @param {string} t */
@@ -875,7 +930,8 @@ function joinRegion(sel, id) {
   return ids.join('+');
 }
 
-async function openPicker() {
+/** @param {{whole?: boolean}} [opt] whole: start on the whole-sky map */
+async function openPicker(opt = {}) {
   $('#picker').hidden = false;
   $('#keys').hidden = true;
   try { datasets = (await (await fetch('/api/datasets')).json()) || []; } catch { toast('Server not reachable.'); return; }
@@ -890,13 +946,16 @@ async function openPicker() {
     const kind = d.kind === 'roman' ? 'Roman' : d.kind === 'simulation' ? 'simulated' : d.synthetic ? 'synthetic' : d.kind === 'image' ? 'press image' : 'asdf';
     b.innerHTML = `<span class="date">${d.date || '—'}</span><span class="kind ${d.synthetic ? 'synthetic' : ''}">${kind}</span><span class="t">${d.title}</span>`;
     b.onclick = () => selectDataset(d);
+    b.onpointerenter = b.onfocus = () => sky.hint(d.id);
+    b.onpointerleave = b.onblur = () => sky.hint(null);
     b.dataset.id = d.id;
     li.append(b);
     list.append(li);
   }
-  const cur = info ? datasets.find((d) => d.id === info.dataset.id) : datasets[0];
-  if (cur) selectDataset(cur, info?.region.id);
-  /** @type {any} */ (list.querySelector('button'))?.focus();
+  const cur = info ? datasets.find((d) => d.id === info.dataset.id) : null;
+  if (cur && !opt.whole) await selectDataset(cur, info?.region.id);
+  else { pickDs = cur || null; showWholeSky(); }
+  /** @type {any} */ (list.querySelector('[aria-current="true"]') || list.querySelector('button'))?.focus();
 }
 
 /** @param {any} d @param {string} [region] */
@@ -952,7 +1011,7 @@ async function selectDataset(d, region) {
 
 function closeSheets() { $('#exportSheet').hidden = true; $('#picker').hidden = true; $('#keys').hidden = true; $('#postSheet').hidden = true; }
 $('#btnData').onclick = () => ($('#picker').hidden ? openPicker() : closeSheets());
-$$('[data-open-picker]').forEach((b) => (b.onclick = openPicker));
+$$('[data-open-picker]').forEach((b) => (b.onclick = () => openPicker({ whole: true })));
 $$('[data-close]').forEach((b) => (b.onclick = closeSheets));
 $('#btnKeys').onclick = () => { $('#keys').hidden = !$('#keys').hidden; $('#picker').hidden = true; };
 $('#btnReplay').onclick = () => { closeSheets(); if (info) startIntro(true); };
@@ -975,7 +1034,7 @@ async function handle() {
 }
 /** A small server render of the current frame, as pixels. @returns {Promise<ImageData|null>} */
 async function thumbPixels() {
-  const r = await fetch(`/api/export/${encodeURIComponent(info.key)}?bits=8&max=360`, { method: 'POST', body: JSON.stringify(params) }).catch(() => null);
+  const r = await frameFetch(() => `/api/export/${encodeURIComponent(info.key)}?bits=8&max=360`, { method: 'POST', body: JSON.stringify(params) });
   if (!r || !r.ok) return null;
   const bmp = await createImageBitmap(await r.blob()), c = new OffscreenCanvas(bmp.width, bmp.height), g = /** @type {any} */ (c.getContext('2d'));
   g.drawImage(bmp, 0, 0);
@@ -1052,7 +1111,7 @@ async function doExport(bits = 16) {
     toast('This browser could not draw a plate that large. Try "Image only".');
     return;
   }
-  const r = await fetch(url, { method: 'POST', body, headers: { 'Content-Type': 'application/json' } }).catch(() => null);
+  const r = await frameFetch(() => url, { method: 'POST', body, headers: { 'Content-Type': 'application/json' } });
   if (!r || !r.ok) { toast('Export failed: ' + (r ? await r.text() : 'no connection')); return; }
   const blob = await r.blob();
   let name = (r.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/)?.[1] || 'roman.png';
@@ -1235,7 +1294,7 @@ function readout(sx, sy) {
   clearTimeout(readTimer);
   readTimer = setTimeout(async () => {
     const seq = ++readSeq;
-    const r = await fetch(`/api/pixel/${encodeURIComponent(info.key)}?x=${ix}&y=${iy}`).catch(() => null);
+    const r = await frameFetch(() => `/api/pixel/${encodeURIComponent(info.key)}?x=${ix}&y=${iy}`);
     if (!r || !r.ok || seq !== readSeq) return;
     const p = await r.json();
     let t = p.hasWcs ? `α ${raFmt(p.raStr)}   δ ${decFmt(p.decStr)}` : `x ${ix}  y ${iy}`;
@@ -1257,7 +1316,7 @@ addEventListener('resize', () => { setInset(); if (aspect !== 'none') updateCrop
 // ---------- keyboard -------------------------------------------------------------------------------
 
 addEventListener('keydown', (e) => {
-  const tgt = /** @type {HTMLElement} */ (e.target);
+  const tgt = /** @type {HTMLElement} */ (e.target instanceof Element ? e.target : document.body);
   if (intro) { if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); intro.skip(); } return; }
   if (tgt.matches('input[type=number], select, input[type=text]')) { if (e.key === 'Escape') closeSheets(); return; }
   const mod = e.metaKey || e.ctrlKey;
@@ -1265,6 +1324,17 @@ addEventListener('keydown', (e) => {
   if (mod || e.altKey) return;
   if (e.key === '\\') { e.preventDefault(); compare(true); return; }
   if (!$('#exportSheet').hidden && e.key === 'Enter' && !tgt.matches('button')) { e.preventDefault(); doExport(); return; }
+  if (!$('#picker').hidden) { // the sky map has the keys while it is open
+    /** @type {Record<string, () => void>} */
+    const mk = {
+      w: () => (sky.local ? showWholeSky() : pickDs && selectDataset(pickDs, selRegion || undefined)),
+      '+': () => sky.zoomBy(0.6), '=': () => sky.zoomBy(0.6), '-': () => sky.zoomBy(1 / 0.6), 0: () => sky.fit(),
+      d: closeSheets, Escape: closeSheets,
+    };
+    const f = mk[e.key] || mk[e.key.toLowerCase()];
+    if (f && !tgt.matches('input')) { e.preventDefault(); f(); }
+    return;
+  }
   const pan = 80 * viewer.dpr;
   /** @type {Record<string, () => void>} */
   const keys = {
@@ -1318,15 +1388,16 @@ function startIntro(replay) {
 setMode(mode);
 const fromHash = readHash();
 const last = (() => { try { return JSON.parse(localStorage.getItem('last') || 'null'); } catch { return null; } })();
-if (!fromHash && last && !localStorage.getItem('introSeen') && !reduceMotion) startIntro();
+const toSky = location.hash === '#explore' || location.hash === '#sky';
+if (!fromHash && !toSky && last && !localStorage.getItem('introSeen') && !reduceMotion) startIntro();
 if (fromHash) {
   remixOf = fromHash.remix && /^[a-z2-9]{12}$/.test(fromHash.remix) ? fromHash.remix : null;
   if (fromHash.view) setViewing(true);
   load(fromHash.d, fromHash.g, fromHash.recipe);
 }
-else if (location.hash === '#explore') { $('#empty').hidden = false; openPicker(); } // from the site's Explore link
+else if (toSky) { $('#empty').hidden = false; openPicker({ whole: true }); } // from the site's Sky map link
 else if (last) load(last.d, last.g);
-else { $('#empty').hidden = false; openPicker(); } // nothing to open: go straight to the sky
+else { $('#empty').hidden = false; openPicker({ whole: true }); } // nothing to open: go straight to the sky
 addEventListener('hashchange', () => {
   const h = readHash();
   if (h && info && (h.d !== info.dataset.id || h.g !== info.region.id)) load(h.d, h.g, h.recipe);

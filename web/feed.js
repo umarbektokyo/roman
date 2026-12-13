@@ -72,8 +72,8 @@ async function whoami() {
 }
 function renderWho() {
   const w = $('#who');
-  if (me) w.innerHTML = `<a class="bell" href="/activity" title="Activity" aria-label="Activity${me.unread ? `, ${me.unread} new` : ''}"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>${me.unread ? '<i class="dot"></i>' : ''}</a><a class="pill" href="/develop">Develop</a><a class="me" href="/u/${esc(me.handle)}" title="Your profile">${avatar(me.handle, 30)}</a>`;
-  else w.innerHTML = `<a class="link hide-s" href="/develop">Develop</a><a class="link" href="/login">Log in</a><a class="pill" href="/join">Join</a>`;
+  if (me) w.innerHTML = `<a class="bell" href="/activity" title="Activity" aria-label="Activity${me.unread ? `, ${me.unread} new` : ''}"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>${me.unread ? '<i class="dot"></i>' : ''}</a><a class="link hide-s skylink" href="/explore"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><ellipse cx="12" cy="12" rx="9" ry="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 6v12M3 12h18" fill="none" stroke="currentColor" stroke-width="1.2" opacity=".6"/><circle cx="15.5" cy="9.5" r="1.6" fill="currentColor"/></svg>Sky map</a><a class="pill" href="/develop">Develop</a><a class="me" href="/u/${esc(me.handle)}" title="Your profile">${avatar(me.handle, 30)}</a>`;
+  else w.innerHTML = `<a class="link hide-s skylink" href="/explore"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><ellipse cx="12" cy="12" rx="9" ry="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 6v12M3 12h18" fill="none" stroke="currentColor" stroke-width="1.2" opacity=".6"/><circle cx="15.5" cy="9.5" r="1.6" fill="currentColor"/></svg>Sky map</a><a class="link hide-s" href="/develop">Develop</a><a class="link" href="/login">Log in</a><a class="pill" href="/join">Join</a>`;
 }
 
 /** @param {number} h hue in degrees, < 0 = white */
@@ -181,7 +181,7 @@ function intro() {
       <p class="kicker">NASA's Nancy Grace Roman Space Telescope</p>
       <h1>Real pictures from a brand-new telescope, developed by people here.</h1>
       <p class="dim">Roman sees in infrared, so there is no true color. Pick a patch of sky, decide which light becomes which color, and share it. Or press Remix on any picture below to start from someone's recipe.</p>
-      <p class="cta"><a class="pill" href="/develop">Start developing</a><a class="link" href="/about">How it works</a></p>
+      <p class="cta"><a class="pill" href="/develop">Start developing</a><a class="link" href="/explore">Browse the sky map</a><a class="link" href="/about">How it works</a></p>
     </div>
     <button class="link close" id="introClose" aria-label="Hide this">Hide</button>
   </section>`;

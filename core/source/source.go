@@ -112,21 +112,32 @@ func NewRegistry(s ...Source) *Registry {
 // skipped so one broken folder doesn't hide the rest; its error is returned
 // alongside the datasets that did load.
 func (r *Registry) ListDatasets(ctx context.Context) ([]Dataset, error) {
+	// Sources are asked at the same time and without holding the lock: one
+	// slow source (a network listing) must not hold up the others, or
+	// region lists of datasets already known.
+	lists := make([][]Dataset, len(r.sources))
+	errs := make([]error, len(r.sources))
+	var wg sync.WaitGroup
+	for i, s := range r.sources {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			lists[i], errs[i] = s.ListDatasets(ctx)
+		}()
+	}
+	wg.Wait()
 	out := []Dataset{}
-	var errs []error
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, s := range r.sources {
-		ds, err := s.ListDatasets(ctx)
-		if err != nil {
-			errs = append(errs, err)
+	for i, s := range r.sources {
+		if errs[i] != nil {
 			continue
 		}
-		for _, d := range ds {
+		for _, d := range lists[i] {
 			r.owner[d.ID] = s
 			out = append(out, d)
 		}
 	}
+	r.mu.Unlock()
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Date > out[j].Date })
 	return out, errors.Join(errs...)
 }

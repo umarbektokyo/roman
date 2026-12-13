@@ -29,7 +29,7 @@
   <header id="top">
     <div class="ident">
       <a class="brand" href="/" title="Home"><img src="/icon.svg" alt="Roman, home" width="24" height="24"></a>
-      <button class="field" id="btnData" title="Change the patch of sky (D)"><span class="title" id="title">Choose a patch of sky</span><svg class="chev" viewBox="0 0 10 6" width="10" height="6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg></button>
+      <button class="field" id="btnData" title="Sky map: change the patch of sky (D)"><svg class="mapi" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><ellipse cx="12" cy="12" rx="9" ry="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 6v12M3 12h18" fill="none" stroke="currentColor" stroke-width="1.2" opacity=".6"/><circle cx="15.5" cy="9.5" r="1.6" fill="currentColor"/></svg><span class="title" id="title">Choose a patch of sky</span><svg class="chev" viewBox="0 0 10 6" width="10" height="6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg></button>
       <span class="synth" id="synth" hidden>synthetic</span>
     </div>
     <nav class="acts">
@@ -111,7 +111,7 @@
 </div>
 
 <div id="picker" class="sheet" hidden role="dialog" aria-label="Choose a patch of sky">
-  <div class="sheet-head"><h2>Choose a patch of sky</h2><button class="text" data-close>Close · Esc</button></div>
+  <div class="sheet-head"><h2>Sky map · choose a patch of sky</h2><button class="text" data-close>Close · Esc</button></div>
   <div class="picker-body">
     <ol id="dsList" class="dslist"></ol>
     <div class="dsright"><div id="skyMap"></div><div id="dsDetail" class="dsdetail"></div></div>
@@ -122,7 +122,9 @@
   <div class="sheet-head"><h2>keys</h2><button class="text" data-close>close · esc</button></div>
   <dl class="kv keys">
     <dt>G</dt><dd>guided / geek</dd>
-    <dt>D</dt><dd>pick data</dd>
+    <dt>D</dt><dd>sky map: pick a patch of sky</dd>
+    <dt>W</dt><dd>sky map: whole sky / back</dd>
+    <dt>+ − 0</dt><dd>sky map: zoom · show all</dd>
     <dt>E</dt><dd>export: pick a plate, E again to save</dd>
     <dt>S</dt><dd>copy share link</dd>
     <dt>P</dt><dd>post to the gallery</dd>

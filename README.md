@@ -2,7 +2,7 @@
 
 Turn Nancy Grace Roman Space Telescope data into a good-looking color photo, with no astronomy knowledge needed, and share it in a gallery. Live at **https://roman.umarbek.dev**.
 
-Pick a patch of sky that Roman has observed, on a sky map. The app downloads it from NASA's archive (MAST), removes the sky glow, maps each infrared filter to a color, and develops it into an image that looks right before you touch anything. Shift-click up to 4 neighbouring patches to join them into one picture.
+Pick a patch of sky that Roman has observed, on a sky map. The app downloads it from NASA's archive (MAST), removes the sky glow, maps each infrared filter to a color, and develops it into an image that looks right before you touch anything. Shift-click up to 9 neighbouring patches to join them into one picture.
 
 The site: `/` is a short intro for visitors and the newest pictures for people who are logged in. `/top` is the gallery, `/p/<id>` one picture, `/u/<handle>` a profile with a name and a bio, `/develop` the editor.
 
@@ -72,7 +72,7 @@ Export and gallery posts: the same recipe runs through core/pipeline.Render on t
 - **Auto defaults.** Black is set so the empty sky sits at the same low level in every filter, which makes it neutral. White is the 99.95th percentile. The asinh softening is solved so the sky lands at 9% brightness.
 - **Color.** Roman sees infrared, so there is no "true color". Filters get hues by wavelength order (shortest blue, longest red), weighted so equal signal in every filter comes out white.
 - **Star removal** is a grey morphological opening (erode then dilate, radius about 0.25″) applied only where a star stands out more than 5σ, so noise and nebulae stay. Very large or saturated star clusters only partly go away.
-- **Sky map.** Every region knows its outline on the sky. The data picker shows them on a Hammer-Aitoff map of the whole sky (with the Milky Way and the ecliptic), then zooms into a dataset's blocks. Hovering a block shows the newest gallery picture made there. These are the footprints of the data on this server, not Roman's survey plan.
+- **Sky map.** Every region knows its outline on the sky. The data picker shows them on a Hammer-Aitoff map of the whole sky (with the Milky Way and the ecliptic), then zooms into a dataset's blocks (scroll or pinch to zoom further, drag to move; filled blocks are already downloaded). Hovering a block shows the newest gallery picture made there. It opens from "Sky map" in the site header (`/explore`), from the title in the editor, or with `D`. These are the footprints of the data on this server, not Roman's survey plan.
 - **Phones get 8-bit tiles** (`?q=8`, asinh-companded): ~0.45 MB instead of ~1.9 MB per tile, no visible difference.
 - **Recipe links.** The URL fragment holds dataset, region and all params (`#d=…&g=…&p=<base64 JSON>`). Add `&view=1` to open it as a picture first. Exports carry the recipe in a PNG text chunk.
 - **Credit.** Every frame carries its credit into the footer, the gallery and exports.
@@ -80,7 +80,7 @@ Export and gallery posts: the same recipe runs through core/pipeline.Render on t
 ## How it talks to other sites
 
 - **NASA/IPAC IRSA** (`nasa-irsa-simulations.s3.amazonaws.com`, public, free): the OpenUniverse 2024 coadds. The app reads the FITS header with an HTTP range request, then downloads only the science plane of each filter (about 29 MB of each 490 MB file). It identifies itself as `roman-photo/1` and downloads one block at a time.
-- **MAST** (`mast.stsci.edu`): the list of Roman observations per program (anonymous, cached 6 h in `data/mast/`), and the coadd files (anonymous for public data; MAST answers with a short-lived signed S3 link, read with range requests). All filters of a sky cell download at the same time, about 100 MB each. Each file is fetched once and kept in `data/mast/cells/`; after that the cell opens in about 2 seconds for everyone. The picker marks those cells "ready".
+- **MAST** (`mast.stsci.edu`): the list of Roman observations per program (anonymous, cached in `data/mast/`; after 6 h the old list is still served at once and refreshed in the background, since MAST takes up to a minute to answer), and the coadd files (anonymous for public data; MAST answers with a short-lived signed S3 link, read with range requests). All filters of a sky cell download at the same time, about 100 MB each. Each file is fetched once and kept in `data/mast/cells/`; after that the cell opens in about 2 seconds for everyone. The picker marks those cells "ready".
 - Nothing else. There's no analytics and no third-party script. The font (Inter, OFL) is served by the app.
 
 ## API
@@ -121,7 +121,7 @@ Checked 2026-12-06: MAST holds 647,239 public Roman observations from commission
 | `data/synth/` | generated demo data | no (`make synth`) |
 | `data/images/`, `data/asdf/` | your own inputs | yours |
 
-Prepared frames live in memory, up to about 1 GB, least recently used first.
+Prepared frames live in memory, up to about 1 GB, least recently used first. When the server has let a frame go (memory, restart), its tiles answer 410 and the page quietly opens it again, keeping the view and the recipe.
 
 ## Files
 
@@ -137,7 +137,7 @@ Prepared frames live in memory, up to about 1 GB, least recently used first.
 | `server` | data API, tiles, exports |
 | `social` | accounts, sessions, posts, likes, gallery pages |
 | `web` | `index.html` + `app.js` (editor), `gl.js` (renderer + shader), `intro.js`, `plate.js` (export plates), `skymap.js`, `feed.html` + `feed.js` (gallery), `tokens.css`, icons and manifest |
-| `tools/synth` · `tools/render` · `tools/asdfinfo` · `tools/icon` | demo data · CLI render (also reads cached MAST cells) · dump an ASDF tree · draw the icon PNGs |
+| `tools/synth` · `tools/render` · `tools/asdfinfo` · `tools/icon` | demo data · CLI render (also reads cached MAST cells) · dump an ASDF tree · draw the icon (`icon.svg` and the PNGs, from one geometry) |
 | `tools/seed` | adds three example accounts with pictures from real data, over the public API (`-base URL`, `-only HANDLE`). Their bios say they are examples run by the site. Safe to run twice. |
 | `docs/PLAN.md` · `docs/DATA_NOTES.md` | decisions · what we know about the data |
 

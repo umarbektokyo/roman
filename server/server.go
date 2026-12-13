@@ -407,7 +407,7 @@ func (s *Server) get(k string) *entry {
 func (s *Server) tile(w http.ResponseWriter, r *http.Request) {
 	e := s.get(r.PathValue("key"))
 	if e == nil {
-		http.Error(w, "frame not loaded", http.StatusGone)
+		gone(w)
 		return
 	}
 	z, err1 := strconv.Atoi(r.PathValue("z"))
@@ -447,7 +447,7 @@ func (s *Server) tile(w http.ResponseWriter, r *http.Request) {
 func (s *Server) pixel(w http.ResponseWriter, r *http.Request) {
 	e := s.get(r.PathValue("key"))
 	if e == nil {
-		http.Error(w, "frame not loaded", http.StatusGone)
+		gone(w)
 		return
 	}
 	x, err1 := strconv.Atoi(r.URL.Query().Get("x"))
@@ -494,7 +494,7 @@ func (s *Server) pixel(w http.ResponseWriter, r *http.Request) {
 func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	e := s.get(r.PathValue("key"))
 	if e == nil {
-		http.Error(w, "frame not loaded", http.StatusGone)
+		gone(w)
 		return
 	}
 	// Plain export: the body is the recipe. With ?plate=1 the body is
@@ -569,4 +569,12 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="roman_%s_%dbit.png"`, filepath.Base(name), bits))
 	w.Write(buf.Bytes())
+}
+
+// gone answers for a frame the server no longer holds. A 410 is cacheable by
+// default, and a cached one would keep the page from ever getting the frame
+// back after it reopens it, so it says no-store.
+func gone(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	http.Error(w, "frame not loaded", http.StatusGone)
 }
