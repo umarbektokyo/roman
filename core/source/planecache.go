@@ -19,9 +19,11 @@ import (
 // own format (not Roman's): the 4 bytes "RF16", a little-endian float32
 // scale, then one little-endian binary16 per pixel holding value/scale, NaN
 // for no data. The scale is a power of two that puts the largest value near
-// 32768, so every value keeps binary16's 11 significant bits: about 0.05 %,
-// far below the noise of any sky pixel. That is half of float32 on disk and
-// in reading. Planes cached as float32 (<base>.f32) by earlier versions are
+// 32768, so every value keeps binary16's 11 significant bits (a step of
+// 1/2048 of the value). Measured on 58 real coadds (Dec 2026): the rounding
+// noise is at most 9 % of the pixel noise (median 3.5 %), which adds under
+// 0.5 % to the noise. A stack has less noise, so up to about 1.6 % there.
+// That is half of float32 on disk and in reading. Planes cached as float32 (<base>.f32) by earlier versions are
 // converted the first time they are read.
 
 const planeMagic = "RF16"

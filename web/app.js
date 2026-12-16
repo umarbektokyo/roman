@@ -771,7 +771,7 @@ function reopen() {
   if (reopening) return reopening;
   const fi = info;
   if (!fi) return Promise.resolve(false);
-  const slow = setTimeout(() => toast('Reopening this picture on the server…'), 1200);
+  const slow = setTimeout(() => toast(fi.deepening ? 'Loading the deeper picture…' : 'Reopening this picture on the server…'), 1200);
   reopening = new Promise((resolve) => {
     let tries = 0;
     const go = () => {
@@ -780,7 +780,8 @@ function reopen() {
         src.close();
         clearTimeout(slow);
         reopening = null;
-        if (ok && info === fi) { info.epoch = nfi.epoch; viewer.resume(nfi); }
+        if (ok && info === fi && fi.deepening && !nfi.deepening) deepened(nfi);
+        else if (ok && info === fi) { info.epoch = nfi.epoch; viewer.resume(nfi); }
         else if (!ok) toast('Lost this picture on the server. Open it again from the sky map.');
         resolve(ok);
       };
@@ -799,6 +800,34 @@ viewer.onGone = () => {
   if (reopenRun >= 3) { toast('The server keeps losing this picture. Reload the page to try again.'); return; }
   reopen().then((ok) => { if (ok) reopenedAt = performance.now(); });
 };
+
+/**
+ * More visits of this picture are being stacked on the server. When they are
+ * ready the server lets the single-visit frame go: check now and then (only
+ * while the tab is visible), reopen it, and swap the deeper pixels in under
+ * the same view and recipe.
+ */
+let deepenTimer = 0;
+function watchDeepening() {
+  clearInterval(deepenTimer);
+  if (!info?.deepening) return;
+  const fi = info;
+  deepenTimer = setInterval(async () => {
+    if (info !== fi || !fi.deepening) { clearInterval(deepenTimer); return; }
+    if (document.visibilityState !== 'visible' || reopening) return;
+    const r = await fetch(`/api/pixel/${encodeURIComponent(fi.key)}?x=0&y=0`).catch(() => null);
+    if (r && r.status === 410 && info === fi) reopen();
+  }, 20000);
+}
+/** @param {any} nfi */
+function deepened(nfi) {
+  clearInterval(deepenTimer);
+  Object.assign(info, nfi);
+  viewer.replace(info);
+  buildGeek();
+  viewer.setUniforms(toUniforms(params));
+  toast('Deeper picture: more visits are stacked now, so there is less noise.');
+}
 
 /** fetch against the open frame: if the server has let it go (410), reopen it and try once more. @param {() => string} url @param {RequestInit} [opt] */
 async function frameFetch(url, opt) {
@@ -840,6 +869,7 @@ function ready(fi, recipe) {
   else setAspect('none', true);
   commit();
   syncControls();
+  watchDeepening();
   if (intro) intro.ready(fi, params, toUniforms);
   else develop(params);
 }

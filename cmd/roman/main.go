@@ -40,9 +40,11 @@ func main() {
 	if gb, err := strconv.ParseFloat(os.Getenv("ROMAN_CACHE_GB"), 64); err == nil && gb > 0 {
 		cacheGB = gb
 	}
+	maxVisits, _ := strconv.Atoi(os.Getenv("ROMAN_MAX_VISITS")) // 0 = the default, 4
+	mast := &source.MAST{Root: filepath.Join(*dataDir, "mast"), Client: &http.Client{Timeout: 30 * time.Minute},
+		Token: func() string { return os.Getenv("MAST_TOKEN") }, CacheBytes: int64(cacheGB * 1e9), MaxVisits: maxVisits}
 	sources := []source.Source{
-		&source.MAST{Root: filepath.Join(*dataDir, "mast"), Client: &http.Client{Timeout: 30 * time.Minute},
-			Token: func() string { return os.Getenv("MAST_TOKEN") }, CacheBytes: int64(cacheGB * 1e9)},
+		mast,
 		&source.Images{Root: filepath.Join(*dataDir, "images")},
 		&source.ASDFDir{Root: filepath.Join(*dataDir, "asdf"), Kind: "asdf"},
 	}
@@ -51,6 +53,7 @@ func main() {
 			&source.OpenUniverse{Root: filepath.Join(*dataDir, "openuniverse"), Client: &http.Client{Timeout: 10 * time.Minute}})
 	}
 	srv := server.New(sources...)
+	mast.OnDeeper = srv.Forget
 	if os.Getenv("GOMEMLIMIT") == "" {
 		// A soft limit, so the runtime collects before the heap grows to
 		// twice what it holds. Frames get the budget; loading an 8-filter

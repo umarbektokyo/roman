@@ -36,6 +36,12 @@ type MAST struct {
 	// CacheBytes caps the downloaded planes kept in <Root>/cells; the least
 	// recently opened go first. 0 keeps everything.
 	CacheBytes int64
+	// MaxVisits is how many visits per filter are stacked (1–8, default 4).
+	MaxVisits int
+	// OnDeeper is called with a cell's ID when the background stacking of
+	// its visits has finished, so frames made from single visits can be
+	// let go and reopened deeper.
+	OnDeeper func(cellID string)
 
 	mu         sync.Mutex
 	index      map[string]*mastIndex // by proposal
@@ -43,16 +49,20 @@ type MAST struct {
 
 	// Downloads are limited (each cell is 0.5 to 0.8 GB in memory while it
 	// arrives); cells already on disk never wait behind them.
-	dlOnce sync.Once
-	dl     chan struct{}
-	fileMu sync.Map // product name → *sync.Mutex: one download per file
+	dlOnce    sync.Once
+	dl        chan struct{}
+	fileMu    sync.Map // product name → *sync.Mutex: one download per file
+	upgrading sync.Map // cell ID → true while its stacks are built in the background
 }
 
 // trim keeps the plane cache under CacheBytes, never removing cell c.
 func (m *MAST) trim(c *mastCell) {
 	keep := map[string]bool{}
 	for _, f := range c.Filters {
-		keep[c.ByFilt[f].ObsID+"_coadd"] = true
+		keep[filepath.Base(m.stackBase(c, f))] = true
+		for _, o := range c.Visits[f] {
+			keep[o.ObsID+"_coadd"] = true
+		}
 	}
 	if n := trimCache(filepath.Join(m.Root, "cells"), m.CacheBytes, keep); n > 0 {
 		log.Printf("mast cache: removed %.0f MB of least recently used cells (limit %.0f GB)", float64(n)/1e6, float64(m.CacheBytes)/1e9)
@@ -100,7 +110,8 @@ type mastObs struct {
 type mastCell struct {
 	ID      string
 	Sky     [][2]float64
-	ByFilt  map[string]mastObs // longest exposure per filter
+	ByFilt  map[string]mastObs   // longest exposure per filter
+	Visits  map[string][]mastObs // every visit per filter, longest exposure first
 	Newest  float64
 	Filters []string // wavelength order
 }
@@ -270,14 +281,12 @@ func parseMASTIndex(raw []byte) (*mastIndex, error) {
 		}
 		c := ix.byID[mm[1]]
 		if c == nil {
-			c = &mastCell{ID: mm[1], ByFilt: map[string]mastObs{}}
+			c = &mastCell{ID: mm[1], ByFilt: map[string]mastObs{}, Visits: map[string][]mastObs{}}
 			ix.byID[mm[1]] = c
 			ix.Cells = append(ix.Cells, c)
 		}
 		f := strings.ToUpper(mm[2])
-		if old, ok := c.ByFilt[f]; !ok || o.ExpTime > old.ExpTime {
-			c.ByFilt[f] = o
-		}
+		c.Visits[f] = append(c.Visits[f], o)
 		if c.Sky == nil {
 			c.Sky = parsePolygon(o.SRegion)
 		}
@@ -285,8 +294,15 @@ func parseMASTIndex(raw []byte) (*mastIndex, error) {
 		ix.Newest = math.Max(ix.Newest, o.TMin)
 	}
 	for _, c := range ix.Cells {
-		names := make([]string, 0, len(c.ByFilt))
-		for f := range c.ByFilt {
+		names := make([]string, 0, len(c.Visits))
+		for f, vs := range c.Visits {
+			sort.SliceStable(vs, func(i, j int) bool {
+				if vs[i].ExpTime != vs[j].ExpTime {
+					return vs[i].ExpTime > vs[j].ExpTime
+				}
+				return vs[i].TMin > vs[j].TMin
+			})
+			c.ByFilt[f] = vs[0]
 			names = append(names, f)
 		}
 		order := color.Order(names)
@@ -382,9 +398,19 @@ func (m *MAST) ListRegions(ctx context.Context, id string) ([]Region, error) {
 			continue // a stray cell far from the target (seen in program 1083) would zoom the map out to nothing
 		}
 		out = append(out, Region{ID: c.ID, Name: cellName(c.ID), Filters: c.Filters, Sky: c.Sky,
-			Box: [4]float64{0, 0, 1, 1}, Bytes: int64(len(c.Filters)) * 100 << 20, Ready: m.cached(c)})
+			Box: [4]float64{0, 0, 1, 1}, Bytes: m.downloadBytes(c), Ready: m.cached(c)})
 	}
 	return out, nil
+}
+
+// downloadBytes is a rough size of what opening c downloads: about 100 MB a
+// visit file (less where a visit covers little of the cell).
+func (m *MAST) downloadBytes(c *mastCell) int64 {
+	var n int64
+	for _, f := range c.Filters {
+		n += int64(len(m.visits(c, f)))
+	}
+	return n * 100 << 20
 }
 
 // maxSpread is how far (degrees) a cell may sit from the middle of its
@@ -423,10 +449,11 @@ func (ix *mastIndex) center() (ra, dec float64) {
 	return ras[len(ras)/2], decs[len(decs)/2]
 }
 
-// cached reports whether every filter of a cell is in the local cache.
+// cached reports whether every filter of a cell is in the local cache, as a
+// stack or as its longest visit: the cell opens without downloading.
 func (m *MAST) cached(c *mastCell) bool {
 	for _, f := range c.Filters {
-		if !hasPlane(filepath.Join(m.Root, "cells", c.ByFilt[f].ObsID+"_coadd")) {
+		if !hasPlane(m.stackBase(c, f)) && !hasPlane(m.visitBase(c.ByFilt[f])) {
 			return false
 		}
 	}
@@ -471,6 +498,8 @@ func (m *MAST) Fetch(ctx context.Context, id, regionID string, p Progress) (*Fra
 	if c == nil || len(c.Filters) < minFilters {
 		return nil, ErrNotFound
 	}
+	// Only the longest visit per filter is downloaded before the picture
+	// opens; the other visits are stacked in the background (upgrade).
 	if !m.cached(c) {
 		if m.CacheBytes > 0 {
 			defer m.trim(c) // after the download, keeping this cell
@@ -494,6 +523,7 @@ func (m *MAST) Fetch(ctx context.Context, id, regionID string, p Progress) (*Fra
 	nf := len(c.Filters)
 	chans := make([]Channel, nf)
 	geoms := make([]cellGeom, nf)
+	used := make([]int, nf) // visits in each filter's plane
 	errs := make([]error, nf)
 	done := make([]float64, nf)
 	mb := make([]float64, nf)
@@ -522,7 +552,7 @@ func (m *MAST) Fetch(ctx context.Context, id, regionID string, p Progress) (*Fra
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			chans[i], geoms[i], errs[i] = m.cellPlane(ctx, c.ByFilt[f].ObsID+"_coadd.asdf", func(fr float64, s string) { report(i, fr, s) })
+			chans[i], geoms[i], used[i], errs[i] = m.filterPlane(ctx, c, f, func(fr float64, s string) { report(i, fr, s) })
 		}()
 	}
 	wg.Wait()
@@ -554,7 +584,12 @@ func (m *MAST) Fetch(ctx context.Context, id, regionID string, p Progress) (*Fra
 	if !CropToData(fr) {
 		return nil, fmt.Errorf("sky cell %s has no data in these filters", c.ID)
 	}
-	fr.Notes = append(fr.Notes, "Level-3 sky-cell coadds from the Roman pipeline (romancal), longest exposure per filter.")
+	fr.Notes = append(fr.Notes, stackNote(c.Filters, used))
+	if !m.complete(c) {
+		fr.Notes = append(fr.Notes, "More visits of this cell are being downloaded and stacked now. The picture gets deeper and less noisy by itself when they are ready.")
+		fr.Pending = true
+		m.upgrade(c)
+	}
 	p(1, "ready")
 	return fr, nil
 }

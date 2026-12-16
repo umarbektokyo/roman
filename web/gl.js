@@ -248,6 +248,24 @@ export class Viewer {
     this.fit();
   }
 
+  /**
+   * Same frame, new pixels (more visits stacked): drop every tile and load
+   * them again from the new info, keeping the view.
+   * @param {FrameInfo} info
+   */
+  replace(info) {
+    this.abort.abort();
+    this.abort = new AbortController();
+    for (const t of this.tiles.values()) if (t.tex) this.gl.deleteTexture(t.tex);
+    this.tiles.clear();
+    this.queue = [];
+    this.bytes = 0;
+    this.gone = false;
+    this.reopened = (this.reopened || 0) + 1; // new tile URLs: the browser holds the old tiles
+    this.info = info;
+    this.request();
+  }
+
   /** The server holds the frame again (maybe under a new epoch): retry what failed. @param {FrameInfo} [info] */
   resume(info) {
     if (info && this.info && info.key === this.info.key) this.info.epoch = info.epoch;

@@ -37,8 +37,14 @@ Inspected `r01083_p_v03005001002001_083m06x44y57_f062_coadd.asdf` (Orion, progra
   (down to -6e6). The adapter drops pixels below median - 20·σ, fills enclosed
   holes up to 2000 px with the brightest rim value, then fills what most filters
   cover from the edge inward.
-- **Listing:** in the program 1083 search, most sky cells have one visit per
-  filter.
+- **Visits per cell-filter** (level-3 `_coadd` rows in the CAOM lists, counted
+  2026-12-16): many have several. Program 1083: 2070 cell-filters with one
+  visit, 1207 with 2 to 4. Program 1006: 1962 of 4198 with 9 or more.
+  Program 1062: 846 of 996 with two. Exposures differ (294 s and 882 s are
+  common in 1083); a few rows in 1084 have `t_exptime` 0. The adapter stacks
+  the longest few (`ROMAN_MAX_VISITS`, default 4): the median gain over the
+  longest single visit is 1.5× to 4× the exposure time, depending on the
+  program.
 
 ## OpenUniverse 2024 simulated coadds (verified on the real files, 2026-12-06)
 

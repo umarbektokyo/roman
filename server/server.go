@@ -149,6 +149,7 @@ type FrameInfo struct {
 	WCS          *wcs.TAN           `json:"wcs,omitempty"`
 	Prestretched bool               `json:"prestretched"`
 	Notes        []string           `json:"notes"`
+	Deepening    bool               `json:"deepening"` // deeper data on the way: Forget lets this frame go when it is ready
 	Moods        []color.Mood       `json:"moods"`
 	Timing       map[string]float64 `json:"timing"`
 }
@@ -392,7 +393,7 @@ func (s *Server) run(k, ds, rg string, j *job) {
 	}
 	info := FrameInfo{Key: k, Epoch: epoch, Dataset: fr.Dataset, Region: fr.Region, W: fr.W, H: fr.H, Channels: fr.Channels,
 		Stats: p.Stats, Auto: pipeline.Auto(p), TileSize: pipeline.TileSize, Scales: py.Scales, Q8: q8, WCS: fr.WCS,
-		Prestretched: fr.Prestretched, Notes: fr.Notes, Moods: color.Moods,
+		Prestretched: fr.Prestretched, Notes: fr.Notes, Deepening: fr.Pending, Moods: color.Moods,
 		Timing: map[string]float64{"fetch": ms(t1.Sub(t0)), "prepare": ms(t2.Sub(t1)), "pyramid": ms(t3.Sub(t2))}}
 	if info.Notes == nil {
 		info.Notes = []string{}
@@ -432,6 +433,21 @@ func (s *Server) memLocked() int64 {
 		b += e.bytes()
 	}
 	return b
+}
+
+// Forget lets go of every loaded frame made from region (alone or joined
+// with others), because its source has better data now. Open pages get 410
+// on their next request and reopen it, keeping their view and recipe.
+func (s *Server) Forget(region string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k := range s.frames {
+		_, rg, _ := strings.Cut(k, "~") // key is dataset~region, joined regions with "+"
+		if slices.Contains(strings.Split(rg, "+"), region) {
+			delete(s.frames, k)
+			log.Printf("let %s go: deeper data is ready", k)
+		}
+	}
 }
 
 // Budget is the memory budget for loaded frames (ROMAN_MEMORY_GB).

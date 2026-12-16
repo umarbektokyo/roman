@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -137,5 +138,22 @@ func TestGoneIsNotCached(t *testing.T) {
 		if r.StatusCode != http.StatusGone || r.Header.Get("Cache-Control") != "no-store" {
 			t.Errorf("%s: %d, Cache-Control %q", u, r.StatusCode, r.Header.Get("Cache-Control"))
 		}
+	}
+}
+
+// Forget lets go of a region's frames, alone or joined, and nothing else.
+func TestForgetRegion(t *testing.T) {
+	s := New()
+	for _, k := range []string{"roman-orion~a", "roman-orion~a+b", "roman-orion~b", "roman-lmc~ab"} {
+		s.frames[k] = &entry{}
+	}
+	s.Forget("a")
+	got := []string{}
+	for k := range s.frames {
+		got = append(got, k)
+	}
+	slices.Sort(got)
+	if strings.Join(got, " ") != "roman-lmc~ab roman-orion~b" {
+		t.Fatal(got)
 	}
 }

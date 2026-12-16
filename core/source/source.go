@@ -81,6 +81,9 @@ type Frame struct {
 	// pipeline's defaults become identity instead of an astro stretch.
 	Prestretched bool     `json:"prestretched"`
 	Notes        []string `json:"notes"`
+	// Pending: deeper data for this frame is being prepared (visits being
+	// stacked). The source calls its OnDeeper hook when it is ready.
+	Pending bool `json:"pending"`
 }
 
 // Progress reports fetch progress: fraction in [0,1] and a short stage label.
@@ -208,7 +211,13 @@ func (r *Registry) Fetch(ctx context.Context, id, region string, p Progress) (*F
 		frames[i] = fr
 	}
 	p(0.97, "joining regions")
-	return Mosaic(frames)
+	out, err := Mosaic(frames)
+	if err == nil {
+		for _, fr := range frames {
+			out.Pending = out.Pending || fr.Pending
+		}
+	}
+	return out, err
 }
 
 // CropToData trims a frame to the box where at least half its channels have
