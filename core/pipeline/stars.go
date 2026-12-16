@@ -34,6 +34,13 @@ func (p *Prepared) Starless() [][]float32 {
 	return p.starless
 }
 
+// SetStarless supplies the starless layer (decoded from its pyramid) so a
+// temporary full-resolution copy for an export does not compute it again.
+// It has no effect once Starless has run.
+func (p *Prepared) SetStarless(s [][]float32) {
+	p.starOnce.Do(func() { p.starless = s })
+}
+
 // StarRadius is the opening radius in pixels: ≈0.25″, between 3 and 8 px.
 func StarRadius(p *Prepared) int {
 	if p.Frame.WCS == nil {

@@ -2,7 +2,6 @@ package source
 
 import (
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -27,11 +26,11 @@ type cellGeom struct {
 func (m *MAST) cellPlane(ctx context.Context, product string, p Progress) (Channel, cellGeom, error) {
 	var g cellGeom
 	base := strings.TrimSuffix(product, ".asdf")
-	bin, js := filepath.Join(m.Root, "cells", base+".f32"), filepath.Join(m.Root, "cells", base+".json")
+	bin, js := filepath.Join(m.Root, "cells", base), filepath.Join(m.Root, "cells", base+".json")
 	if mj, err := os.ReadFile(js); err == nil && json.Unmarshal(mj, &g) == nil {
-		if raw, err := os.ReadFile(bin); err == nil && len(raw) == g.W*g.H*4 {
+		if pix, ok := loadPlane(bin, g.W*g.H); ok {
 			p(1, "cached")
-			return Channel{Unit: g.Unit, Pix: decodeF32(raw)}, g, nil
+			return Channel{Unit: g.Unit, Pix: pix}, g, nil
 		}
 	}
 	// two jobs wanting the same file (a cell and a mosaic around it) share one download
@@ -39,9 +38,9 @@ func (m *MAST) cellPlane(ctx context.Context, product string, p Progress) (Chann
 	mu.(*sync.Mutex).Lock()
 	defer mu.(*sync.Mutex).Unlock()
 	if mj, err := os.ReadFile(js); err == nil && json.Unmarshal(mj, &g) == nil {
-		if raw, err := os.ReadFile(bin); err == nil && len(raw) == g.W*g.H*4 {
+		if pix, ok := loadPlane(bin, g.W*g.H); ok {
 			p(1, "cached")
-			return Channel{Unit: g.Unit, Pix: decodeF32(raw)}, g, nil
+			return Channel{Unit: g.Unit, Pix: pix}, g, nil
 		}
 	}
 	p(0, "asking MAST for "+product)
@@ -72,27 +71,14 @@ func (m *MAST) cellPlane(ctx context.Context, product string, p Progress) (Chann
 	}
 	pix := arr.Float32()
 	g.WCS = turn180(pix, g.W, g.H, g.WCS)
-	out := make([]byte, len(pix)*4)
-	for i, v := range pix {
-		binary.LittleEndian.PutUint32(out[i*4:], math.Float32bits(v))
-	}
-	os.MkdirAll(filepath.Dir(bin), 0o755)
-	mj, _ := json.Marshal(g)
-	if err := writeAtomic(bin, out); err != nil {
+	if err := savePlane(bin, pix); err != nil {
 		return Channel{}, g, err
 	}
+	mj, _ := json.Marshal(g)
 	if err := writeAtomic(js, mj); err != nil {
 		return Channel{}, g, err
 	}
 	return Channel{Unit: g.Unit, Pix: pix}, g, nil
-}
-
-func decodeF32(raw []byte) []float32 {
-	pix := make([]float32, len(raw)/4)
-	for i := range pix {
-		pix[i] = math.Float32frombits(binary.LittleEndian.Uint32(raw[i*4:]))
-	}
-	return pix
 }
 
 // Paths inside a level-3 coadd, as seen in real files (MAST, program 1083,

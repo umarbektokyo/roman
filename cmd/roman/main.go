@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,9 +36,13 @@ func main() {
 	}
 
 	loadDotEnv(".env")
+	cacheGB := 20.0
+	if gb, err := strconv.ParseFloat(os.Getenv("ROMAN_CACHE_GB"), 64); err == nil && gb > 0 {
+		cacheGB = gb
+	}
 	sources := []source.Source{
 		&source.MAST{Root: filepath.Join(*dataDir, "mast"), Client: &http.Client{Timeout: 30 * time.Minute},
-			Token: func() string { return os.Getenv("MAST_TOKEN") }},
+			Token: func() string { return os.Getenv("MAST_TOKEN") }, CacheBytes: int64(cacheGB * 1e9)},
 		&source.Images{Root: filepath.Join(*dataDir, "images")},
 		&source.ASDFDir{Root: filepath.Join(*dataDir, "asdf"), Kind: "asdf"},
 	}
@@ -45,6 +51,12 @@ func main() {
 			&source.OpenUniverse{Root: filepath.Join(*dataDir, "openuniverse"), Client: &http.Client{Timeout: 10 * time.Minute}})
 	}
 	srv := server.New(sources...)
+	if os.Getenv("GOMEMLIMIT") == "" {
+		// A soft limit, so the runtime collects before the heap grows to
+		// twice what it holds. Frames get the budget; loading an 8-filter
+		// cell needs about 1 GB more while its float32 copy is alive.
+		debug.SetMemoryLimit(srv.Budget() + 1<<30)
+	}
 	if k := os.Getenv("ROMAN_SESSION_KEY"); k != "" && len(k) < 32 {
 		log.Fatal("ROMAN_SESSION_KEY must be at least 32 characters (or empty to generate one in data/social)")
 	}

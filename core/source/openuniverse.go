@@ -3,12 +3,10 @@ package source
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -189,14 +187,10 @@ func (o *OpenUniverse) Fetch(ctx context.Context, datasetID, regionID string, p 
 func (o *OpenUniverse) plane(ctx context.Context, dir, folder string, col, row int, p Progress) ([]float32, ouCacheMeta, error) {
 	var meta ouCacheMeta
 	N := o.n()
-	bin, js := filepath.Join(dir, folder+".f32"), filepath.Join(dir, folder+".json")
-	if raw, err := os.ReadFile(bin); err == nil && len(raw) == N*N*4 {
-		if mj, err := os.ReadFile(js); err == nil && json.Unmarshal(mj, &meta) == nil {
+	bin, js := filepath.Join(dir, folder), filepath.Join(dir, folder+".json")
+	if mj, err := os.ReadFile(js); err == nil && json.Unmarshal(mj, &meta) == nil {
+		if pix, ok := loadPlane(bin, N*N); ok {
 			p(1, "cached "+folder)
-			pix := make([]float32, N*N)
-			for i := range pix {
-				pix[i] = math.Float32frombits(binary.LittleEndian.Uint32(raw[i*4:]))
-			}
 			return pix, meta, nil
 		}
 	}
@@ -229,16 +223,12 @@ func (o *OpenUniverse) plane(ctx context.Context, dir, folder string, col, row i
 		return nil, meta, err
 	}
 	meta = ouCacheMeta{WCS: fits.FlipY(pix, N, N, w), Unit: "e⁻/(0.11″)²/exposure"}
-	// cache: raw little-endian float32 plus a small JSON
-	out := make([]byte, len(pix)*4)
-	for i, v := range pix {
-		binary.LittleEndian.PutUint32(out[i*4:], math.Float32bits(v))
+	// cache: the plane (see planecache.go) plus a small JSON
+	if err := savePlane(bin, pix); err != nil {
+		return nil, meta, err
 	}
 	mj, _ := json.Marshal(meta)
 	if err := writeAtomic(js, mj); err != nil {
-		return nil, meta, err
-	}
-	if err := writeAtomic(bin, out); err != nil {
 		return nil, meta, err
 	}
 	return pix, meta, nil

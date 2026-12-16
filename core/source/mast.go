@@ -33,6 +33,9 @@ type MAST struct {
 	Client *http.Client // nil = http.DefaultClient
 	Token  func() string
 	API    string // default https://mast.stsci.edu
+	// CacheBytes caps the downloaded planes kept in <Root>/cells; the least
+	// recently opened go first. 0 keeps everything.
+	CacheBytes int64
 
 	mu         sync.Mutex
 	index      map[string]*mastIndex // by proposal
@@ -43,6 +46,17 @@ type MAST struct {
 	dlOnce sync.Once
 	dl     chan struct{}
 	fileMu sync.Map // product name → *sync.Mutex: one download per file
+}
+
+// trim keeps the plane cache under CacheBytes, never removing cell c.
+func (m *MAST) trim(c *mastCell) {
+	keep := map[string]bool{}
+	for _, f := range c.Filters {
+		keep[c.ByFilt[f].ObsID+"_coadd"] = true
+	}
+	if n := trimCache(filepath.Join(m.Root, "cells"), m.CacheBytes, keep); n > 0 {
+		log.Printf("mast cache: removed %.0f MB of least recently used cells (limit %.0f GB)", float64(n)/1e6, float64(m.CacheBytes)/1e9)
+	}
 }
 
 // maxDownloads is how many cells may download from MAST at the same time.
@@ -412,7 +426,7 @@ func (ix *mastIndex) center() (ra, dec float64) {
 // cached reports whether every filter of a cell is in the local cache.
 func (m *MAST) cached(c *mastCell) bool {
 	for _, f := range c.Filters {
-		if _, err := os.Stat(filepath.Join(m.Root, "cells", c.ByFilt[f].ObsID+"_coadd.f32")); err != nil {
+		if !hasPlane(filepath.Join(m.Root, "cells", c.ByFilt[f].ObsID+"_coadd")) {
 			return false
 		}
 	}
@@ -458,6 +472,9 @@ func (m *MAST) Fetch(ctx context.Context, id, regionID string, p Progress) (*Fra
 		return nil, ErrNotFound
 	}
 	if !m.cached(c) {
+		if m.CacheBytes > 0 {
+			defer m.trim(c) // after the download, keeping this cell
+		}
 		m.dlOnce.Do(func() { m.dl = make(chan struct{}, maxDownloads) })
 		select {
 		case m.dl <- struct{}{}:

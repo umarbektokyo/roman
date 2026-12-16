@@ -141,12 +141,18 @@ func TestPyramid(t *testing.T) {
 	fr := tinyFrame(t)
 	p := Prepare(fr)
 	fr.Channels[0].Pix[0] = 3 // known value
+	p.Stats[0].Scale = 2
 	py := BuildPyramid(p)
 	if len(py.Levels) != 1 {
 		t.Fatalf("%dx%d needs 1 level, got %d", fr.W, fr.H, len(py.Levels))
 	}
-	scales := []float64{2, 1, 1, 1}
-	tile := py.Tile(0, 0, 0, scales)
+	if v := py.Value(0, 0, 0); v != 3 {
+		t.Fatalf("Value %v, want 3", v)
+	}
+	if pl := py.Plane(0); pl[0] != 3 {
+		t.Fatalf("Plane %v, want 3", pl[0])
+	}
+	tile := py.Tile(0, 0, 0)
 	if len(tile) != 2*TileSize*TileSize*4 {
 		t.Fatal("tile size")
 	}

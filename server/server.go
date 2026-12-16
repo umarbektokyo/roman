@@ -24,6 +24,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,33 +51,72 @@ type Server struct {
 	keep    int64 // memory budget for prepared frames, bytes (the newest is always kept)
 }
 
+// entry is one loaded frame. Its pixels live only in the float16 pyramid:
+// prep keeps the frame's metadata and statistics, with Pix dropped after
+// loading. full() decodes float32 pixels again for the few things that need
+// every pixel (exports, the starless layer) and nobody keeps them.
 type entry struct {
 	info    FrameInfo
 	prep    *pipeline.Prepared
 	pyr     *pipeline.Pyramid
-	scales  []float64
 	q8      []pipeline.Q8
 	touched time.Time
 
 	starOnce sync.Once
+	starMu   sync.Mutex
 	starPyr  *pipeline.Pyramid // tiles of the starless layer, built on first request
+}
+
+// full returns a temporary full-resolution float32 copy of the frame, with
+// the starless layer attached when withStars is set.
+func (e *entry) full(withStars bool) *pipeline.Prepared {
+	fr := *e.prep.Frame
+	fr.Channels = slices.Clone(fr.Channels)
+	for c := range fr.Channels {
+		fr.Channels[c].Pix = e.pyr.Plane(c)
+	}
+	p := &pipeline.Prepared{Frame: &fr, Stats: e.prep.Stats}
+	if withStars {
+		sp := e.stars()
+		sl := make([][]float32, len(fr.Channels))
+		for c := range sl {
+			sl[c] = sp.Plane(c)
+		}
+		p.SetStarless(sl)
+	}
+	return p
 }
 
 // stars returns the starless pyramid, computing it the first time.
 func (e *entry) stars() *pipeline.Pyramid {
 	e.starOnce.Do(func() {
 		t0 := time.Now()
-		fr := e.prep.Frame
-		cp := *fr
-		cp.Channels = make([]source.Channel, len(fr.Channels))
-		for i, c := range fr.Channels {
-			c.Pix = e.prep.Starless()[i]
-			cp.Channels[i] = c
+		p := e.full(false)
+		sl := p.Starless()
+		cp := *p.Frame
+		cp.Channels = slices.Clone(cp.Channels)
+		for i := range cp.Channels {
+			cp.Channels[i].Pix = sl[i]
 		}
-		e.starPyr = pipeline.BuildPyramid(&pipeline.Prepared{Frame: &cp, Stats: e.prep.Stats})
-		log.Printf("starless layer for %s: r=%d px, %.0f ms", e.info.Key, pipeline.StarRadius(e.prep), ms(time.Since(t0)))
+		py := pipeline.BuildPyramid(&pipeline.Prepared{Frame: &cp, Stats: e.prep.Stats})
+		e.starMu.Lock()
+		e.starPyr = py
+		e.starMu.Unlock()
+		log.Printf("starless layer for %s: r=%d px, %.0f ms", e.info.Key, pipeline.StarRadius(p), ms(time.Since(t0)))
+		go debug.FreeOSMemory() // the float32 copies are garbage now
 	})
 	return e.starPyr
+}
+
+// bytes is the memory the entry holds.
+func (e *entry) bytes() int64 {
+	b := e.pyr.Bytes()
+	e.starMu.Lock()
+	if e.starPyr != nil {
+		b += e.starPyr.Bytes()
+	}
+	e.starMu.Unlock()
+	return b
 }
 
 type job struct {
@@ -199,7 +240,7 @@ func (s *Server) RenderRecipe(key string, raw json.RawMessage) (*social.Rendered
 	if len(par.Channels) != len(e.prep.Frame.Channels) {
 		return nil, errors.New("params do not match this frame's channels")
 	}
-	img := pipeline.Render(e.prep, par)
+	img := render(e, par)
 	norm, _ := json.Marshal(par)
 	fr := e.prep.Frame
 	label := fr.Dataset.Label
@@ -345,14 +386,12 @@ func (s *Server) run(k, ds, rg string, j *job) {
 	set(0.92, "building zoom levels")
 	py := pipeline.BuildPyramid(p)
 	t3 := time.Now()
-	scales := make([]float64, len(p.Stats))
 	q8 := make([]pipeline.Q8, len(p.Stats))
 	for i, st := range p.Stats {
-		scales[i] = st.Scale
 		q8[i] = pipeline.Q8For(st)
 	}
 	info := FrameInfo{Key: k, Epoch: epoch, Dataset: fr.Dataset, Region: fr.Region, W: fr.W, H: fr.H, Channels: fr.Channels,
-		Stats: p.Stats, Auto: pipeline.Auto(p), TileSize: pipeline.TileSize, Scales: scales, Q8: q8, WCS: fr.WCS,
+		Stats: p.Stats, Auto: pipeline.Auto(p), TileSize: pipeline.TileSize, Scales: py.Scales, Q8: q8, WCS: fr.WCS,
 		Prestretched: fr.Prestretched, Notes: fr.Notes, Moods: color.Moods,
 		Timing: map[string]float64{"fetch": ms(t1.Sub(t0)), "prepare": ms(t2.Sub(t1)), "pyramid": ms(t3.Sub(t2))}}
 	if info.Notes == nil {
@@ -361,8 +400,11 @@ func (s *Server) run(k, ds, rg string, j *job) {
 	for _, l := range py.Levels {
 		info.Levels = append(info.Levels, LevelInfo{l.Z, l.W, l.H})
 	}
+	for i := range fr.Channels {
+		fr.Channels[i].Pix = nil // the pyramid has them now, in half the memory
+	}
 	s.mu.Lock()
-	s.frames[k] = &entry{info: info, prep: p, pyr: py, scales: scales, q8: q8, touched: time.Now()}
+	s.frames[k] = &entry{info: info, prep: p, pyr: py, q8: q8, touched: time.Now()}
 	for len(s.frames) > 1 && s.memLocked() > s.keep { // evict least recently used
 		var oldK string
 		var old time.Time
@@ -374,22 +416,33 @@ func (s *Server) run(k, ds, rg string, j *job) {
 		delete(s.frames, oldK)
 	}
 	s.mu.Unlock()
+	// Loading left the float32 frame and the download as garbage. Without
+	// this the Go runtime keeps that memory for minutes, so the process
+	// looks twice as big as what it holds.
+	go debug.FreeOSMemory()
 	log.Printf("loaded %s: %dx%d×%d fetch %.0fms prepare %.0fms pyramid %.0fms", k, fr.W, fr.H, len(fr.Channels),
 		info.Timing["fetch"], info.Timing["prepare"], info.Timing["pyramid"])
 }
 
-// memLocked estimates bytes held: float32 prepared channels plus the float16
-// pyramid (×4/3 for the levels). Callers hold s.mu.
+// memLocked is the bytes held by loaded frames: their float16 pyramids.
+// Callers hold s.mu.
 func (s *Server) memLocked() int64 {
 	var b int64
 	for _, e := range s.frames {
-		n := int64(e.info.W) * int64(e.info.H) * int64(len(e.info.Channels))
-		b += n * (4 + 3)
-		if e.starPyr != nil {
-			b += n * (4 + 3)
-		}
+		b += e.bytes()
 	}
 	return b
+}
+
+// Budget is the memory budget for loaded frames (ROMAN_MEMORY_GB).
+func (s *Server) Budget() int64 { return s.keep }
+
+// render renders at full resolution from a temporary float32 copy, and hands
+// that copy's memory back once done.
+func render(e *entry, par pipeline.Params) *pipeline.Image {
+	img := pipeline.Render(e.full(par.Stages.Stars && par.Stars > 0), par)
+	go debug.FreeOSMemory()
+	return img
 }
 
 func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
@@ -430,7 +483,7 @@ func (s *Server) tile(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("q") == "8" {
 		b = py.Tile8(z, x, y, e.q8)
 	} else {
-		b = py.Tile(z, x, y, e.scales)
+		b = py.Tile(z, x, y)
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
@@ -474,7 +527,7 @@ func (s *Server) pixel(w http.ResponseWriter, r *http.Request) {
 		HasWCS bool    `json:"hasWcs"`
 	}{X: x, Y: y, Values: []val{}}
 	for c, ch := range fr.Channels {
-		v := float64(ch.Pix[y*fr.W+x])
+		v := e.pyr.Value(c, x, y)
 		vv := val{Filter: ch.Filter, Unit: ch.Unit}
 		if !math.IsNaN(v) {
 			b := e.prep.Stats[c].Background
@@ -526,7 +579,7 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("bits") == "8" {
 		bits = 8
 	}
-	img := pipeline.Render(e.prep, par)
+	img := render(e, par)
 	fr := e.prep.Frame
 	recipe, _ := json.Marshal(par)
 	meta := map[string]string{
@@ -565,6 +618,7 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, err)
 		return
 	}
+	defer func() { go debug.FreeOSMemory() }() // the image and the PNG are garbage once sent
 	name := strings.NewReplacer("~", "_", "/", "_").Replace(e.info.Key)
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="roman_%s_%dbit.png"`, filepath.Base(name), bits))

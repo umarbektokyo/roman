@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -82,7 +83,9 @@ func TestMASTStaleIndexServedAtOnce(t *testing.T) {
 		w.Write(raw)
 	}))
 	defer ts.Close()
-	defer close(release)
+	var once sync.Once
+	free := func() { once.Do(func() { close(release) }) }
+	defer free()
 	root := t.TempDir()
 	p := mastPrograms[0].Proposal
 	path := filepath.Join(root, p+".json")
@@ -115,5 +118,15 @@ func TestMASTStaleIndexServedAtOnce(t *testing.T) {
 	case <-asked:
 		t.Fatal("refreshed twice at once")
 	case <-time.After(100 * time.Millisecond):
+	}
+	// let the refresh finish writing before the temp dir is removed
+	free()
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		m.mu.Lock()
+		busy := m.refreshing[p]
+		m.mu.Unlock()
+		if !busy {
+			break
+		}
 	}
 }

@@ -37,7 +37,8 @@ To try press images: put PNG/JPEG files in `data/images/`, optionally with a `<f
 | `-healthcheck` | | | probe `/healthz` on `-addr` and exit 0/1 (for the scratch image) |
 | | `MAST_TOKEN` | (none) | MAST API token for downloading Roman data. Free at https://auth.mast.stsci.edu/token. Without it, the sky map still lists everything, and opening a patch says what's missing. |
 | | `DEMO` | (off) | `1` adds the synthetic and OpenUniverse demo datasets |
-| | `ROMAN_MEMORY_GB` | 1 | memory for opened patches of sky; one patch needs about 0.7 GB, joined ones up to about 1.2 GB |
+| | `ROMAN_MEMORY_GB` | 1 | memory for opened patches of sky, kept as float16 zoom levels: a 5-filter cell needs about 0.35 GB, an 8-filter one about 0.55 GB (twice that with the star control on). The process also gets a soft Go memory limit of this plus 1 GB (set `GOMEMLIMIT` to override) |
+| | `ROMAN_CACHE_GB` | 20 | disk for downloaded Roman data in `data/mast/cells/` (about 50 MB per filter, so roughly 80 five-filter cells). Past it, the least recently opened cells are deleted after each download |
 | | `ROMAN_CONTACT` | (empty) | privacy contact (an email address), shown on /privacy. Required before opening sign-ups to the public |
 | | `ROMAN_OPERATOR` | (empty) | who runs the site, shown on /privacy |
 | | `ROMAN_HOSTING` | (empty) | where the server is, e.g. "Norway (EEA)", shown on /privacy |
@@ -117,11 +118,12 @@ Checked 2026-12-06: MAST holds 647,239 public Roman observations from commission
 | `data/social/social.json` | accounts and posts (mode 600) | **yes** |
 | `data/social/img/` | rendered post images | yes (they can't be re-rendered once the source frame changes) |
 | `data/social/session.key` | generated cookie key, if `ROMAN_SESSION_KEY` is unset | yes, or logins reset |
+| `data/mast/` | MAST program lists and downloaded planes (`cells/*.f16`) | no (downloaded again on demand) |
 | `data/openuniverse/` | download cache | no |
 | `data/synth/` | generated demo data | no (`make synth`) |
 | `data/images/`, `data/asdf/` | your own inputs | yours |
 
-Prepared frames live in memory, up to about 1 GB, least recently used first. When the server has let a frame go (memory, restart), its tiles answer 410 and the page quietly opens it again, keeping the view and the recipe.
+Downloaded planes are cached as `.f16`, our own format: `RF16`, a float32 power-of-two scale, then binary16 values (11 significant bits, about 0.05 %, well below the noise). That is half of float32; older `.f32` cache files are converted the first time they are opened. Prepared frames live in memory only as their float16 zoom levels, the same numbers the tiles carry, up to `ROMAN_MEMORY_GB`, least recently used first. Exports and the star layer decode a temporary float32 copy and hand the memory back afterwards. When the server has let a frame go (memory, restart), its tiles answer 410 and the page quietly opens it again, keeping the view and the recipe.
 
 ## Files
 
@@ -129,9 +131,10 @@ Prepared frames live in memory, up to about 1 GB, least recently used first. Whe
 |---|---|
 | `cmd/roman` | the binary: server + embedded UI |
 | `core/asdf` · `core/fits` | ASDF reader/writer · FITS header and plane reader |
-| `core/source` | `Source` interface, registry, adapters: `openuniverse.go`, `synthetic.go`, `asdfdir.go`, `image.go` |
+| `core/source` | `Source` interface, registry, adapters: `mast.go`, `openuniverse.go`, `synthetic.go`, `asdfdir.go`, `image.go`; download cache `planecache.go` |
 | `core/synth` | synthetic sky generator |
-| `core/pipeline` | prepare, auto params, reference render, star removal, tiles, float16 |
+| `core/pipeline` | prepare, auto params, reference render, star removal, float16 zoom levels and tiles |
+| `core/half` | float32 ↔ binary16 |
 | `core/color` · `core/wcs` | filter wavelengths and hues · TAN/STG projections |
 | `core/export` | PNG with text chunks, JPEG, mounting on a plate |
 | `server` | data API, tiles, exports |

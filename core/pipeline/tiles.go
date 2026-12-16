@@ -5,89 +5,171 @@ import (
 	"math"
 	"runtime"
 	"sync"
+
+	"github.com/umarbektokyo/roman/core/half"
 )
 
 // TileSize is the edge of a square tile in pixels.
 const TileSize = 512
 
-// Level is one pyramid level: every channel downsampled by 2^Z.
+// Level is one pyramid level: every channel downsampled by 2^Z, stored the
+// way tiles carry it: float16 of value/Scale, GapValue where there is no data.
+// Half the memory of float32, and a tile is a plain copy.
 type Level struct {
 	Z    int
 	W, H int
-	Chan [][]float32
+	Chan [][]uint16
 }
 
-// Pyramid holds all levels; Levels[0] is full resolution.
+// Pyramid holds all levels; Levels[0] is full resolution. Scales[c] is the
+// channel's Stats.Scale: raw value = float16 value × Scales[c].
 type Pyramid struct {
 	Levels []Level
+	Scales []float64
 }
 
-// BuildPyramid halves the image until it fits in one tile. NaN-aware 2×2 mean.
+var gapHalf = half.From(GapValue)
+
+// BuildPyramid halves the image until it fits in one tile (NaN-aware 2×2
+// mean, computed in float32 and stored as float16). The float32 levels are
+// temporary: once this returns, the caller may drop p's pixels.
 func BuildPyramid(p *Prepared) *Pyramid {
 	fr := p.Frame
-	l0 := Level{Z: 0, W: fr.W, H: fr.H}
-	for _, c := range fr.Channels {
-		l0.Chan = append(l0.Chan, c.Pix)
-	}
-	py := &Pyramid{Levels: []Level{l0}}
-	for cur := l0; cur.W > TileSize || cur.H > TileSize; {
-		nw, nh := (cur.W+1)/2, (cur.H+1)/2
-		next := Level{Z: cur.Z + 1, W: nw, H: nh}
-		for _, src := range cur.Chan {
-			dst := make([]float32, nw*nh)
-			parallelRows(nh, func(y int) {
-				for x := range nw {
-					sum, n := float32(0), float32(0)
-					for dy := range 2 {
-						for dx := range 2 {
-							sx, sy := 2*x+dx, 2*y+dy
-							if sx < cur.W && sy < cur.H {
-								if v := src[sy*cur.W+sx]; v == v {
-									sum += v
-									n++
-								}
-							}
-						}
-					}
-					if n == 0 {
-						dst[y*nw+x] = float32(math.NaN())
-					} else {
-						dst[y*nw+x] = sum / n
-					}
-				}
-			})
-			next.Chan = append(next.Chan, dst)
+	py := &Pyramid{Scales: make([]float64, len(fr.Channels))}
+	for w, h, z := fr.W, fr.H, 0; ; z++ {
+		py.Levels = append(py.Levels, Level{Z: z, W: w, H: h, Chan: make([][]uint16, len(fr.Channels))})
+		if w <= TileSize && h <= TileSize {
+			break
 		}
-		py.Levels = append(py.Levels, next)
-		cur = next
+		w, h = (w+1)/2, (h+1)/2
+	}
+	for c, ch := range fr.Channels {
+		py.Scales[c] = 1
+		if c < len(p.Stats) && p.Stats[c].Scale > 0 {
+			py.Scales[c] = p.Stats[c].Scale
+		}
+		inv := float32(1 / py.Scales[c])
+		cur := ch.Pix
+		for i := range py.Levels {
+			l := &py.Levels[i]
+			l.Chan[c] = encodeHalf(cur, l.W, l.H, inv)
+			if i+1 < len(py.Levels) {
+				cur = halve(cur, l.W, l.H)
+			}
+		}
 	}
 	return py
+}
+
+func encodeHalf(src []float32, w, h int, inv float32) []uint16 {
+	out := make([]uint16, w*h)
+	parallelRows(h, func(y int) {
+		for i := y * w; i < (y+1)*w; i++ {
+			if v := src[i]; v == v {
+				out[i] = half.From(max(v*inv, -6e4)) // keep real values clear of the gap marker
+			} else {
+				out[i] = gapHalf
+			}
+		}
+	})
+	return out
+}
+
+// halve is the NaN-aware 2×2 mean of a w×h plane.
+func halve(src []float32, w, h int) []float32 {
+	nw, nh := (w+1)/2, (h+1)/2
+	dst := make([]float32, nw*nh)
+	parallelRows(nh, func(y int) {
+		for x := range nw {
+			sum, n := float32(0), float32(0)
+			for dy := range 2 {
+				for dx := range 2 {
+					sx, sy := 2*x+dx, 2*y+dy
+					if sx < w && sy < h {
+						if v := src[sy*w+sx]; v == v {
+							sum += v
+							n++
+						}
+					}
+				}
+			}
+			if n == 0 {
+				dst[y*nw+x] = float32(math.NaN())
+			} else {
+				dst[y*nw+x] = sum / n
+			}
+		}
+	})
+	return dst
+}
+
+// Bytes is the memory the pyramid holds.
+func (py *Pyramid) Bytes() int64 {
+	var b int64
+	for _, l := range py.Levels {
+		for _, c := range l.Chan {
+			b += 2 * int64(len(c))
+		}
+	}
+	return b
+}
+
+// Value is channel c at full-resolution pixel (x, y) in raw units, NaN for
+// no data.
+func (py *Pyramid) Value(c, x, y int) float64 {
+	l := py.Levels[0]
+	h := l.Chan[c][y*l.W+x]
+	if h == gapHalf {
+		return math.NaN()
+	}
+	return float64(half.To(h)) * py.Scales[c]
+}
+
+// Plane decodes channel c at full resolution into raw float32 (NaN for no
+// data): for exports and the starless layer, which need every pixel. The
+// result is not kept.
+func (py *Pyramid) Plane(c int) []float32 {
+	l := py.Levels[0]
+	src := l.Chan[c]
+	out := make([]float32, len(src))
+	s := float32(py.Scales[c])
+	parallelRows(l.H, func(y int) {
+		for i := y * l.W; i < (y+1)*l.W; i++ {
+			if h := src[i]; h == gapHalf {
+				out[i] = float32(math.NaN())
+			} else {
+				out[i] = half.To(h) * s
+			}
+		}
+	})
+	return out
 }
 
 // GapValue marks "no data" in tiles. Not NaN: GPU drivers built with fast
 // math (ANGLE on Metal) may compile isnan() away. Shaders treat < -1e4 as gap.
 const GapValue = -65504
 
-// Tile encodes tile (tx, ty) of level z as little-endian float16, channel-major:
-// C × TileSize × TileSize. Values are divided by scales[c]; no data is GapValue.
-func (py *Pyramid) Tile(z, tx, ty int, scales []float64) []byte {
+// Tile returns tile (tx, ty) of level z as little-endian float16,
+// channel-major: C × TileSize × TileSize. Values are value/Scale; no data
+// (and the area past the image edge) is GapValue.
+func (py *Pyramid) Tile(z, tx, ty int) []byte {
 	l := py.Levels[z]
 	n := TileSize * TileSize
 	out := make([]byte, 2*n*len(l.Chan))
 	for c, src := range l.Chan {
-		inv := float32(1 / scales[c])
 		base := 2 * n * c
 		for y := range TileSize {
 			sy := ty*TileSize + y
-			for x := range TileSize {
-				sx := tx*TileSize + x
-				v := float32(GapValue)
-				if sx < l.W && sy < l.H {
-					if p := src[sy*l.W+sx]; p == p {
-						v = max(p*inv, -6e4) // keep real values clear of the gap marker
-					}
+			row := out[base+2*y*TileSize : base+2*(y+1)*TileSize]
+			x0 := tx * TileSize
+			k := 0
+			if sy < l.H {
+				for ; k < TileSize && x0+k < l.W; k++ {
+					binary.LittleEndian.PutUint16(row[2*k:], src[sy*l.W+x0+k])
 				}
-				binary.LittleEndian.PutUint16(out[base+2*(y*TileSize+x):], Float16(v))
+			}
+			for ; k < TileSize; k++ {
+				binary.LittleEndian.PutUint16(row[2*k:], gapHalf)
 			}
 		}
 	}
@@ -95,63 +177,10 @@ func (py *Pyramid) Tile(z, tx, ty int, scales []float64) []byte {
 }
 
 // Float16 converts with round-to-nearest-even; overflow clamps to ±65504.
-func Float16(f float32) uint16 {
-	b := math.Float32bits(f)
-	sign := uint16(b>>16) & 0x8000
-	exp := int((b>>23)&0xff) - 127 + 15
-	mant := b & 0x7fffff
-	switch {
-	case f != f:
-		return 0x7e00
-	case exp >= 31:
-		return sign | 0x7bff // clamp, never Inf
-	case exp <= 0:
-		if exp < -10 {
-			return sign
-		}
-		mant |= 0x800000
-		shift := uint32(14 - exp)
-		h := mant >> shift
-		rem := mant & (1<<shift - 1)
-		half := uint32(1) << (shift - 1)
-		if rem > half || (rem == half && h&1 == 1) {
-			h++
-		}
-		return sign | uint16(h)
-	}
-	h := uint32(exp)<<10 | mant>>13
-	rem := mant & 0x1fff
-	if rem > 0x1000 || (rem == 0x1000 && h&1 == 1) {
-		h++
-	}
-	if h >= 0x7c00 {
-		return sign | 0x7bff
-	}
-	return sign | uint16(h)
-}
+func Float16(f float32) uint16 { return half.From(f) }
 
-// HalfToFloat is the inverse of Float16 (for tests and pixel readout).
-func HalfToFloat(h uint16) float32 {
-	sign := uint32(h&0x8000) << 16
-	exp := uint32(h>>10) & 0x1f
-	mant := uint32(h & 0x3ff)
-	switch {
-	case exp == 0 && mant == 0:
-		return math.Float32frombits(sign)
-	case exp == 0:
-		f := float32(mant) / 1024 * float32(math.Pow(2, -14))
-		if sign != 0 {
-			return -f
-		}
-		return f
-	case exp == 31:
-		if mant != 0 {
-			return float32(math.NaN())
-		}
-		return math.Float32frombits(sign | 0x7f800000)
-	}
-	return math.Float32frombits(sign | (exp+127-15)<<23 | mant<<13)
-}
+// HalfToFloat is the inverse of Float16.
+func HalfToFloat(h uint16) float32 { return half.To(h) }
 
 func parallelRows(h int, fn func(y int)) {
 	var wg sync.WaitGroup
@@ -210,6 +239,7 @@ func (py *Pyramid) Tile8(z, tx, ty int, qs []Q8) []byte {
 	out := make([]byte, n*len(l.Chan))
 	for c, src := range l.Chan {
 		base := n * c
+		s := float32(py.Scales[c])
 		for y := range TileSize {
 			sy := ty*TileSize + y
 			if sy >= l.H {
@@ -220,7 +250,9 @@ func (py *Pyramid) Tile8(z, tx, ty int, qs []Q8) []byte {
 				if sx >= l.W {
 					break
 				}
-				out[base+y*TileSize+x] = qs[c].Encode(src[sy*l.W+sx])
+				if h := src[sy*l.W+sx]; h != gapHalf {
+					out[base+y*TileSize+x] = qs[c].Encode(half.To(h) * s)
+				}
 			}
 		}
 	}
