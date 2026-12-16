@@ -47,6 +47,7 @@ func TestStackVisits(t *testing.T) {
 		expect bool
 	}
 	v1, v2 := mk(100, 50, true), mk(110, 50, false) // v2: sky 10 brighter
+	v1[10*n+40], v2[10*n+40] = 100+200, 110+60      // one star, dithered differently
 	for y := 40; y < 60; y++ {
 		v1[y*n+50] += 30 // a trail in the first visit only
 		v2[y*n+30] += 30 // and one in the second only
@@ -102,6 +103,11 @@ func TestStackVisits(t *testing.T) {
 	}
 	if v := at(20, 20); v == v {
 		t.Errorf("artifact survived stacking: %v", v)
+	}
+	// a star bright in both visits but very different (dithering) is
+	// averaged: (300·(100+200) + 900·(100+60)) / 1200 = 195
+	if v := at(40, 10); math.Abs(float64(v-195)) > 0.5 {
+		t.Errorf("star bright in both visits: %v, want the weighted mean 195", v)
 	}
 	// trails: one in the second visit (left out), one in the first (replaced)
 	for _, x := range []int{30, 50} {
@@ -205,5 +211,88 @@ func TestLongestVisitTieKeepsListOrder(t *testing.T) {
 	}
 	if vs := c.Visits["F062"]; len(vs) != 3 || vs[2].ExpTime != 100 {
 		t.Fatalf("visits %v", vs)
+	}
+}
+
+// A visit shifted against the stack disagrees almost everywhere there are
+// stars, so it is left out instead of blurring them or cutting holes.
+func TestStackLeavesOutShiftedVisit(t *testing.T) {
+	const n = 256
+	m := &MAST{Root: t.TempDir(), MaxVisits: 4}
+	grid := &wcs.TAN{CRVal: [2]float64{250, 36}, CD: [2][2]float64{{-1e-5, 0}, {0, 1e-5}}}
+	c := &mastCell{ID: "249p38x1y1", Filters: []string{"F087"}, ByFilt: map[string]mastObs{}, Visits: map[string][]mastObs{}}
+	for k, shift := range []int{0, 3} {
+		pix := make([]float32, n*n)
+		for i := range pix {
+			pix[i] = 10 + float32((i*7919+k*31)%11)/50 - 0.1
+		}
+		for y := 4; y < n-8; y += 6 { // a crowded field
+			for x := 4; x < n-8; x += 6 {
+				for dy := range 2 {
+					for dx := range 2 {
+						pix[(y+dy)*n+x+dx+shift] += 50
+					}
+				}
+			}
+		}
+		o := mastObs{ObsID: fmt.Sprintf("r1_p_v%d_249p38x1y1_f087", k), ExpTime: 300}
+		c.Visits["F087"] = append(c.Visits["F087"], o)
+		savePlane(m.visitBase(o), pix)
+		g, _ := json.Marshal(cellGeom{W: n, H: n, WCS: grid})
+		os.WriteFile(m.visitBase(o)+".json", g, 0o644)
+	}
+	c.ByFilt["F087"] = c.Visits["F087"][0]
+	ch, sm, err := m.stack(context.Background(), c, "F087", func(float64, string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sm.Visits) != 1 {
+		t.Fatalf("stacked %v; the shifted visit should be left out", sm.Visits)
+	}
+	if v := ch.Pix[10*n+10]; math.Abs(float64(v-60)) > 0.5 {
+		t.Fatalf("star %v, want 60 from the first visit alone", v)
+	}
+}
+
+func TestNearEdge(t *testing.T) {
+	const w, h = 20, 10
+	pix := make([]float32, w*h)
+	for y := range h {
+		for x := 12; x < w; x++ {
+			pix[y*w+x] = float32(math.NaN()) // right part missing
+		}
+	}
+	e := nearEdge(pix, w, h, 3)
+	for y := range h {
+		for x := range w {
+			want := x >= 9 && x < 12 // valid and within 3 px of x=12
+			if e[y*w+x] != want {
+				t.Fatalf("(%d,%d) near edge %v, want %v", x, y, e[y*w+x], want)
+			}
+		}
+	}
+}
+
+// A stack made under an older rule still opens, but the cell counts as not
+// complete, so it is rebuilt in the background.
+func TestOldRuleStackRebuilt(t *testing.T) {
+	m := &MAST{Root: t.TempDir(), MaxVisits: 4}
+	c := &mastCell{ID: "249p38x1y1", Filters: []string{"F087"}, ByFilt: map[string]mastObs{}, Visits: map[string][]mastObs{}}
+	for k := range 2 {
+		c.Visits["F087"] = append(c.Visits["F087"], mastObs{ObsID: fmt.Sprintf("r1_p_v%d_249p38x1y1_f087", k), ExpTime: 300})
+	}
+	c.ByFilt["F087"] = c.Visits["F087"][0]
+	base := m.stackBase(c, "F087")
+	os.MkdirAll(filepath.Dir(base), 0o755)
+	savePlane(base, make([]float32, 16))
+	for rule, want := range map[int]bool{1: false, stackRule: true} {
+		mj, _ := json.Marshal(stackMeta{cellGeom: cellGeom{W: 4, H: 4}, Visits: []string{"a", "b"}, Rule: rule})
+		os.WriteFile(base+".json", mj, 0o644)
+		if _, _, ok := m.loadStack(c, "F087"); !ok {
+			t.Fatalf("rule %d: stack does not open", rule)
+		}
+		if got := m.complete(c); got != want {
+			t.Errorf("rule %d: complete %v, want %v", rule, got, want)
+		}
 	}
 }

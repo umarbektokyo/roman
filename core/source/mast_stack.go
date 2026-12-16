@@ -20,9 +20,11 @@ import (
 // share its pixel grid (checked: same size and reference pixel), so stacking
 // is a per-pixel weighted mean, after matching each visit's sky level to the
 // stack so far. Satellite trails and cosmic rays that one visit's coadd kept
-// (seen in Orion, Dec 2026) would come through that mean faintly, so where a
-// visit and the stack disagree by more than the noise allows, the lower value
-// wins: those defects are always too bright. The result is cached as one plane per cell-filter
+// (seen in Orion, Dec 2026) would come through that mean faintly, so where
+// one side is at the local background and the other more than 5σ above it,
+// the background side wins. Real sources are bright in every visit and are
+// simply averaged (an earlier rule that also compared bright pixels cut up
+// to 1.5 % of M13's crowded star field). The result is cached as one plane per cell-filter
 // (<cell>_<filter>_stack.f16, see planecache.go) and the visit files it was
 // made from are removed.
 
@@ -70,6 +72,21 @@ type stackMeta struct {
 	cellGeom
 	Visits  []string `json:"visits"`  // obs_id of every visit in the stack
 	ExpTime float64  `json:"exptime"` // their total exposure, s
+	Rule    int      `json:"rule"`    // stackRule when it was made
+}
+
+// stackRule numbers the stacking rules. Stacks made under an older rule are
+// still opened, and rebuilt in the background like a cell not yet stacked.
+// 2: background-based rejection, coverage edges, mismatched visits left out.
+const stackRule = 2
+
+// stackCurrent reports whether filter f of cell c has a stack made under the
+// current rule.
+func (m *MAST) stackCurrent(c *mastCell, f string) bool {
+	base := m.stackBase(c, f)
+	var sm stackMeta
+	mj, err := os.ReadFile(base + ".json")
+	return err == nil && json.Unmarshal(mj, &sm) == nil && sm.Rule == stackRule && hasPlane(base)
 }
 
 // loadStack reads a cached stack.
@@ -107,12 +124,13 @@ func (m *MAST) filterPlane(ctx context.Context, c *mastCell, f string, p Progres
 // for this filter so far, so Fetch can add the filters up.
 func (m *MAST) stack(ctx context.Context, c *mastCell, f string, p Progress) (Channel, stackMeta, error) {
 	vs := m.visits(c, f)
-	var sm stackMeta
+	sm := stackMeta{Rule: stackRule}
 	var acc []float32
 	var bits []uint8
 	var weights []float32
-	var noise, sky float32                  // of the stack so far: the longest visit's noise (an upper bound) and sky level
-	onSky, onSource, stackBright := 0, 0, 0 // pixels left out: by where, and how many because the stack was the bright one
+	var noise float32 // of the stack so far: the longest visit's (an upper bound)
+	var bg offGrid    // local background (sky and nebula) of the longest visit
+	left, replaced := 0, 0
 	var mbBefore float64
 	var lastErr error
 	for k, o := range vs {
@@ -151,36 +169,53 @@ func (m *MAST) stack(ctx context.Context, c *mastCell, f string, p Progress) (Ch
 			off = offsetGrid(pix, acc, bits, prev, g.W, g.H, skyOffset(pix, acc, bits, weights[:len(weights)-1]))
 		}
 		bit := uint8(1) << (len(weights) - 1)
-		sig := visitNoise(pix, g.W)
+		own := levelGrid(pix, g.W, g.H)
+		sig := visitNoise(pix, g.W, own)
 		if len(weights) == 1 {
-			noise, sky = sig, skyLevel(pix)
+			noise, bg = sig, own
 		}
 		ws := maskWeights(weights[:len(weights)-1])
 		lim := 5 * float32(math.Hypot(float64(sig), float64(noise)))
+		// A visit that disagrees with the stack in many places is not
+		// trails and cosmic rays: it is shifted or blurred against the
+		// others (seen in M13: 4 to 5 % of pixels). Averaging it in would
+		// blur the stars and rejecting cuts holes, so it is left out.
+		var edge []bool // pixels near this visit's coverage edge: fill gaps only
+		if len(weights) > 1 {
+			edge = nearEdge(pix, g.W, g.H, edgeMargin)
+			if share := disagreement(pix, acc, bits, ws, off, bg, lim, g.W, edge); share > maxDisagree {
+				log.Printf("mast: %s %s: visit %s left out: it disagrees with the stack on %.1f %% of their pixels (shifted or blurred?)", c.ID, f, o.ObsID, 100*share)
+				weights = weights[:len(weights)-1]
+				continue
+			}
+			if sc := compareStars(pix, acc, bits, ws, off, bg, noise, g.W, g.H); !sc.matches() {
+				log.Printf("mast: %s %s: visit %s left out: on %d stars it differs from the stack: shift %.2f, %.2f px, width ×%.2f, flux ×%.2f", c.ID, f, o.ObsID, sc.n, sc.dx, sc.dy, sc.width, sc.flux)
+				weights = weights[:len(weights)-1]
+				continue
+			}
+		}
 		for i, x := range pix {
 			if x != x {
 				continue
 			}
-			x -= off.at(i%g.W, i/g.W)
+			px, py := i%g.W, i/g.W
+			x -= off.at(px, py)
+			// A trail or cosmic ray: one side is at the local background, the
+			// other far above it. A pixel bright in both is a real source
+			// (star cores differ a lot between dithered visits) and is
+			// averaged like any other.
 			if b := bits[i]; b != 0 {
-				m := acc[i] / ws[b]
-				// 50 % of the brighter value on top of the noise: star cores
-				// differ that much between dithered visits, trails on the sky
-				// stand far above it
-				d, tol := x-m, lim+0.5*max(m-sky, x-sky, 0)
-				if d > tol || d < -tol {
-					if min(m, x)-sky > lim {
-						onSource++
-					} else {
-						onSky++
-					}
-				}
-				switch {
-				case d > tol: // this visit is too bright here: leave it out
+				if edge != nil && edge[i] {
 					continue
-				case d < -tol: // the stack is: this visit replaces it here
-					acc[i], bits[i] = 0, 0
-					stackBright++
+				}
+				m := acc[i] / ws[b]
+				if d := x - m; (d > lim || d < -lim) && min(m, x)-bg.at(px, py) <= lim {
+					if d > 0 { // this visit is the bright one: leave it out here
+						left++
+						continue
+					}
+					acc[i], bits[i] = 0, 0 // the stack is: this visit replaces it here
+					replaced++
 				}
 			}
 			acc[i] += x * w
@@ -215,11 +250,192 @@ func (m *MAST) stack(ctx context.Context, c *mastCell, f string, p Progress) (Ch
 		os.Remove(m.visitBase(o) + ".f32")
 		os.Remove(m.visitBase(o) + ".json")
 	}
-	if onSky+onSource > 0 {
-		log.Printf("mast: %s %s: %d visits stacked; where visits disagreed (trails, cosmic rays) the lower value was kept: %d px on sky, %d on sources (%d of them where the stack was the bright one)", c.ID, f, len(sm.Visits), onSky, onSource, stackBright)
+	if left+replaced > 0 {
+		log.Printf("mast: %s %s: %d visits stacked; %d px of trails or cosmic rays left out (%.2f %%), %d of them already in the stack", c.ID, f, len(sm.Visits), left+replaced, 100*float64(left+replaced)/float64(len(acc)), replaced)
 	}
 	p(1, fmt.Sprintf("stacked %d visits", len(sm.Visits)))
 	return Channel{Unit: sm.Unit, Pix: out}, sm, nil
+}
+
+// maxDisagree is the share of shared pixels over which a visit may disagree
+// with the stack (trails and cosmic rays, about 0.5 % in Orion) and still be
+// stacked.
+const maxDisagree = 0.02
+
+// disagreement is the share of pixels, among those both a visit and the stack
+// have, where the stacking rule would leave one side out.
+func disagreement(pix, acc []float32, bits []uint8, ws [256]float32, off, bg offGrid, lim float32, w int, edge []bool) float64 {
+	var both, out int
+	for i := 0; i < len(pix); i += 3 {
+		x, b := pix[i], bits[i]
+		if x != x || b == 0 || edge[i] {
+			continue
+		}
+		both++
+		px, py := i%w, i/w
+		x -= off.at(px, py)
+		m := acc[i] / ws[b]
+		if d := x - m; (d > lim || d < -lim) && min(m, x)-bg.at(px, py) <= lim {
+			out++
+		}
+	}
+	if both == 0 {
+		return 0
+	}
+	return float64(out) / float64(both)
+}
+
+// starCheck compares the bright stars of a visit with the stack's.
+type starCheck struct {
+	n                   int     // stars compared
+	dx, dy, width, flux float64 // medians: visit − stack (px), visit / stack
+}
+
+// matches reports whether a visit's stars agree with the stack's. Visits of
+// one cell can come from campaigns weeks apart: in M13 (Dec 2026) a later
+// F087 visit had stars 20 % wider and a later F213 one 19 % fainter, and
+// stacking them blurs or dims the picture. With fewer than 30 stars there is
+// too little to judge, and the visit is stacked.
+func (c starCheck) matches() bool {
+	if c.n < 30 {
+		return true
+	}
+	return math.Abs(c.dx) <= 0.5 && math.Abs(c.dy) <= 0.5 && c.width >= 0.9 && c.width <= 1.1 && c.flux >= 0.85 && c.flux <= 1.15
+}
+
+// compareStars finds bright stars in the stack (peaks 100σ over the local
+// background) and measures each in the stack and in the visit: centroid,
+// width (second moment) and flux over a 13 px box, less its border median.
+func compareStars(pix, acc []float32, bits []uint8, ws [256]float32, off, bg offGrid, noise float32, w, h int) starCheck {
+	stack := func(i int) float32 {
+		if b := bits[i]; b != 0 {
+			return acc[i] / ws[b]
+		}
+		return float32(math.NaN())
+	}
+	visit := func(i int) float32 { return pix[i] - off.at(i%w, i/w) }
+	const r = 6
+	var dxs, dys, wr, fr []float64
+	for y := 20; y < h-20; y += 2 {
+		for x := 20; x < w-20; x += 2 {
+			i := y*w + x
+			v := stack(i)
+			if v != v || v-bg.at(x, y) < 100*noise || pix[i] != pix[i] {
+				continue
+			}
+			peak := true
+			for dy := -3; dy <= 3 && peak; dy++ {
+				for dx := -3; dx <= 3; dx++ {
+					if stack(i+dy*w+dx) > v {
+						peak = false
+						break
+					}
+				}
+			}
+			if !peak {
+				continue
+			}
+			sx, sy, sw, sf, ok1 := starMoments(stack, x, y, w, r)
+			vx, vy, vw, vf, ok2 := starMoments(visit, x, y, w, r)
+			if !ok1 || !ok2 || sw <= 0 || sf <= 0 {
+				continue
+			}
+			dxs, dys = append(dxs, vx-sx), append(dys, vy-sy)
+			wr, fr = append(wr, vw/sw), append(fr, vf/sf)
+		}
+	}
+	c := starCheck{n: len(dxs)}
+	if c.n > 0 {
+		c.dx, c.dy, c.width, c.flux = median64(dxs), median64(dys), median64(wr), median64(fr)
+	}
+	return c
+}
+
+// starMoments measures one star in a (2r+1)² box around (cx, cy).
+func starMoments(at func(int) float32, cx, cy, w, r int) (x, y, width, flux float64, ok bool) {
+	var ring []float64
+	for dy := -r; dy <= r; dy++ {
+		for dx := -r; dx <= r; dx++ {
+			if dx == -r || dx == r || dy == -r || dy == r {
+				v := at((cy+dy)*w + cx + dx)
+				if v != v {
+					return 0, 0, 0, 0, false
+				}
+				ring = append(ring, float64(v))
+			}
+		}
+	}
+	base := median64(ring)
+	var sx, sy, sxx, s float64
+	for dy := -r + 1; dy < r; dy++ {
+		for dx := -r + 1; dx < r; dx++ {
+			v := float64(at((cy+dy)*w+cx+dx)) - base
+			if v != v {
+				return 0, 0, 0, 0, false
+			}
+			if v > 0 {
+				s += v
+				sx += v * float64(dx)
+				sy += v * float64(dy)
+				sxx += v * float64(dx*dx+dy*dy)
+			}
+		}
+	}
+	if s <= 0 {
+		return 0, 0, 0, 0, false
+	}
+	x, y = sx/s, sy/s
+	return x, y, math.Sqrt(max(sxx/s-x*x-y*y, 0)), s, true
+}
+
+func median64(v []float64) float64 {
+	s := slices.Clone(v)
+	slices.Sort(s)
+	return s[len(s)/2]
+}
+
+// edgeMargin is how far from the edge of its coverage a visit coadd is poor:
+// fewer exposures there, and ramps. Measured in Orion (Dec 2026): within
+// 64 px of a short visit's edge 7 to 47 % of pixels disagreed with the
+// longest visit by more than 5σ, beyond it 0.1 %.
+const edgeMargin = 64
+
+// nearEdge marks the valid pixels within about r px of the edge of a
+// visit's coverage. Coverage is judged on blocks of r/4 px (mostly valid or
+// not), so the small holes inside it (saturated star cores, removed
+// artifacts) do not count as edges.
+func nearEdge(pix []float32, w, h, r int) []bool {
+	b := max(1, r/4)
+	bw, bh := (w+b-1)/b, (h+b-1)/b
+	valid := make([]int32, bw*bh)
+	total := make([]int32, bw*bh)
+	for i, v := range pix {
+		k := (i/w/b)*bw + (i%w)/b
+		total[k]++
+		if v == v {
+			valid[k]++
+		}
+	}
+	rb := (r + b - 1) / b
+	near := make([]bool, bw*bh)
+	for by := range bh {
+		for bx := range bw {
+		search:
+			for y := max(by-rb, 0); y <= min(by+rb, bh-1); y++ {
+				for x := max(bx-rb, 0); x <= min(bx+rb, bw-1); x++ {
+					if k := y*bw + x; 2*valid[k] <= total[k] {
+						near[by*bw+bx] = true
+						break search
+					}
+				}
+			}
+		}
+	}
+	out := make([]bool, len(pix))
+	for i, v := range pix {
+		out[i] = v == v && near[(i/w/b)*bw+(i%w)/b]
+	}
+	return out
 }
 
 // skyLevel is the median of a sample of a plane's pixels.
@@ -237,30 +453,22 @@ func skyLevel(pix []float32) float32 {
 	return s[len(s)/2]
 }
 
-// visitNoise estimates a plane's pixel noise: the robust spread of each
-// pixel against the mean of its neighbours 3 px left and right (coadd pixels
-// next to each other are correlated), from a sample.
-func visitNoise(pix []float32, w int) float32 {
+// visitNoise estimates a plane's pixel noise: the robust spread (1.4826 ×
+// median absolute deviation) of pixels around their local background, from
+// a sample. Differences of nearby pixels would underestimate it, because
+// coadd pixels are correlated over several pixels.
+func visitNoise(pix []float32, w int, bg offGrid) float32 {
 	var d []float32
-	for i := 3; i+3 < len(pix); i += 37 {
-		if x := i % w; x < 3 || x+3 >= w {
-			continue
-		}
-		a, b, c := pix[i], pix[i-3], pix[i+3]
-		if a == a && b == b && c == c {
-			d = append(d, a-(b+c)/2)
+	for i := 0; i < len(pix); i += 37 {
+		if v := pix[i]; v == v {
+			d = append(d, float32(math.Abs(float64(v-bg.at(i%w, i/w)))))
 		}
 	}
 	if len(d) < 100 {
 		return 0
 	}
 	slices.Sort(d)
-	med := d[len(d)/2]
-	for i := range d {
-		d[i] = float32(math.Abs(float64(d[i] - med)))
-	}
-	slices.Sort(d)
-	return 1.4826 * d[len(d)/2] / float32(math.Sqrt(1.5))
+	return 1.4826 * d[len(d)/2]
 }
 
 // sameGrid reports whether two visit coadds share a pixel grid.
@@ -300,6 +508,24 @@ type offGrid struct {
 // offsetGrid measures the median difference between a visit and the stack in
 // every block where both have enough pixels; other blocks get global.
 func offsetGrid(cur, acc []float32, bits []uint8, ws [256]float32, w, h int, global float32) offGrid {
+	return blockMedians(w, h, global, func(i int) (float32, bool) {
+		c, b := cur[i], bits[i]
+		if c != c || b == 0 {
+			return 0, false
+		}
+		return c - acc[i]/ws[b], true
+	})
+}
+
+// levelGrid is a plane's local background: the median of every block, which
+// stars barely move. Blocks with too little data get the overall median.
+func levelGrid(pix []float32, w, h int) offGrid {
+	return blockMedians(w, h, skyLevel(pix), func(i int) (float32, bool) { return pix[i], pix[i] == pix[i] })
+}
+
+// blockMedians is the median of value over every offBlock² block (every 3rd
+// pixel each way), or fallback where fewer than 200 are valid.
+func blockMedians(w, h int, fallback float32, value func(i int) (float32, bool)) offGrid {
 	g := offGrid{nx: (w + offBlock - 1) / offBlock, ny: (h + offBlock - 1) / offBlock}
 	g.v = make([]float32, g.nx*g.ny)
 	var buf []float32
@@ -308,13 +534,12 @@ func offsetGrid(cur, acc []float32, bits []uint8, ws [256]float32, w, h int, glo
 			buf = buf[:0]
 			for y := by * offBlock; y < min(h, (by+1)*offBlock); y += 3 {
 				for x := bx * offBlock; x < min(w, (bx+1)*offBlock); x += 3 {
-					i := y*w + x
-					if c, b := cur[i], bits[i]; c == c && b != 0 {
-						buf = append(buf, c-acc[i]/ws[b])
+					if v, ok := value(y*w + x); ok {
+						buf = append(buf, v)
 					}
 				}
 			}
-			v := global
+			v := fallback
 			if len(buf) >= 200 {
 				slices.Sort(buf)
 				v = buf[len(buf)/2]
@@ -406,7 +631,7 @@ func stackNote(filters []string, used []int) string {
 func (m *MAST) complete(c *mastCell) bool {
 	for _, f := range c.Filters {
 		if m.stacks(c, f) {
-			if !hasPlane(m.stackBase(c, f)) {
+			if !m.stackCurrent(c, f) {
 				return false
 			}
 		} else if !hasPlane(m.visitBase(c.ByFilt[f])) {
@@ -431,7 +656,7 @@ func (m *MAST) upgrade(c *mastCell) {
 		t0 := time.Now()
 		n := 0
 		for _, f := range c.Filters {
-			if !m.stacks(c, f) || hasPlane(m.stackBase(c, f)) {
+			if !m.stacks(c, f) || m.stackCurrent(c, f) {
 				continue
 			}
 			select {
