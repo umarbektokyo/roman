@@ -296,12 +296,9 @@ func parseMASTIndex(raw []byte) (*mastIndex, error) {
 	for _, c := range ix.Cells {
 		names := make([]string, 0, len(c.Visits))
 		for f, vs := range c.Visits {
-			sort.SliceStable(vs, func(i, j int) bool {
-				if vs[i].ExpTime != vs[j].ExpTime {
-					return vs[i].ExpTime > vs[j].ExpTime
-				}
-				return vs[i].TMin > vs[j].TMin
-			})
+			// longest first; equal exposures keep MAST's order, so the
+			// longest visit is the one earlier versions chose and cached
+			sort.SliceStable(vs, func(i, j int) bool { return vs[i].ExpTime > vs[j].ExpTime })
 			c.ByFilt[f] = vs[0]
 			names = append(names, f)
 		}

@@ -184,3 +184,26 @@ func TestStackGradient(t *testing.T) {
 		}
 	}
 }
+
+// Among visits of equal exposure, the first MAST lists stays the longest one
+// (what earlier versions cached), so cached cells keep opening at once.
+func TestLongestVisitTieKeepsListOrder(t *testing.T) {
+	row := func(id string, exp, tmin float64) string {
+		return fmt.Sprintf(`{"obs_id":%q,"obs_title":"WFI_IMAGING","filters":"F062","t_min":%v,"t_exptime":%v,"s_region":"POLYGON 1 1 1 2 2 2 2 1","calib_level":3}`, id, tmin, exp)
+	}
+	raw := `{"status":"COMPLETE","msg":"","data":[` +
+		row("r01089_p_v1_056m46x28y43_f062", 294, 61300) + "," + // listed first, older
+		row("r01089_p_v2_056m46x28y43_f062", 294, 61310) + "," + // same exposure, newer
+		row("r01089_p_v3_056m46x28y43_f062", 100, 61320) + "]}"
+	ix, err := parseMASTIndex([]byte(raw))
+	if err != nil || len(ix.Cells) != 1 {
+		t.Fatal(err)
+	}
+	c := ix.Cells[0]
+	if got := c.ByFilt["F062"].ObsID; got != "r01089_p_v1_056m46x28y43_f062" {
+		t.Fatalf("longest visit %s; earlier versions chose (and cached) v1", got)
+	}
+	if vs := c.Visits["F062"]; len(vs) != 3 || vs[2].ExpTime != 100 {
+		t.Fatalf("visits %v", vs)
+	}
+}
