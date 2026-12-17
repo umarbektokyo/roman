@@ -371,3 +371,7 @@ input, textarea, select { border-radius: var(--r); }
 .regions .ready::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--text); vertical-align: 1px; }
 #dsDetail .wait { margin: var(--s2) 0 0; min-height: 1.4em; }
 #loaderHint { max-width: 340px; margin: var(--s3) auto 0; color: var(--text-dim); font-size: var(--fs-s); line-height: 1.5; text-align: center; grid-column: 1 / -1; }
+.ex-full { display: grid; gap: var(--s2); border-top: 1px solid var(--hair); padding-top: var(--s4); }
+.ex-full h3 { margin: 0; }
+.ex-full-run { display: grid; grid-template-columns: 1fr auto; gap: var(--s1) var(--s2); align-items: center; }
+.ex-full-run progress { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); }

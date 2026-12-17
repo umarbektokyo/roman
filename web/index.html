@@ -162,6 +162,12 @@
     <div class="plates" id="plates" role="radiogroup" aria-label="Plate style"></div>
     <p class="faint" id="exNote">Full resolution, 16-bit PNG. The picture is never changed. The gold edge sits beside it and carries the whole recipe as a code: drop the file back on Roman to remix it.</p>
     <button class="text accent go" id="exGo">Export</button>
+    <div id="exFull" class="ex-full" hidden>
+      <h3>Full resolution</h3>
+      <p class="faint" id="exFullNote"></p>
+      <div class="ex-full-run" id="exFullRun" hidden><progress id="exFullBar" max="1" value="0"></progress><span class="num" id="exFullStage"></span><button class="text" id="exFullStop">stop</button></div>
+      <button class="text accent" id="exFullGo">Check the size</button>
+    </div>
   </div>
 </div>
 

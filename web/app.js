@@ -5,6 +5,7 @@ import { Intro } from './intro.js';
 import * as Plate from './plate.js';
 import { SkyMap } from './skymap.js';
 import { applyBrand } from './brand.js';
+import * as FullRes from './fullres.js';
 applyBrand();
 
 /** @param {string} s @returns {any} */
@@ -780,7 +781,7 @@ function reopen() {
         src.close();
         clearTimeout(slow);
         reopening = null;
-        if (ok && info === fi && fi.deepening && !nfi.deepening) deepened(nfi);
+        if (ok && info === fi && fi.deepening) deepened(nfi);
         else if (ok && info === fi) { info.epoch = nfi.epoch; viewer.resume(nfi); }
         else if (!ok) toast('Lost this picture on the server. Open it again from the sky map.');
         resolve(ok);
@@ -822,11 +823,19 @@ function watchDeepening() {
 /** @param {any} nfi */
 function deepened(nfi) {
   clearInterval(deepenTimer);
+  // a growing whole program moves its origin: keep the view and crop on the same sky
+  const dx = nfi.wcs && info.wcs ? Math.round(nfi.wcs.crpix[0] - info.wcs.crpix[0]) : 0;
+  const dy = nfi.wcs && info.wcs ? Math.round(nfi.wcs.crpix[1] - info.wcs.crpix[1]) : 0;
   Object.assign(info, nfi);
+  if (dx || dy) {
+    viewer.center = [viewer.center[0] + dx, viewer.center[1] + dy];
+    if (params.crop) params.crop = [params.crop[0] + dx, params.crop[1] + dy, params.crop[2], params.crop[3]];
+  }
   viewer.replace(info);
   buildGeek();
   viewer.setUniforms(toUniforms(params));
-  toast('Deeper picture: more visits are stacked now, so there is less noise.');
+  toast(info.region.whole ? `More of the program is in: ${info.region.name.replace('Whole program · ', '')}.` : 'Deeper picture: more visits are stacked now, so there is less noise.');
+  watchDeepening(); // a whole program keeps filling in
 }
 
 /** fetch against the open frame: if the server has let it go (410), reopen it and try once more. @param {() => string} url @param {RequestInit} [opt] */
@@ -952,7 +961,7 @@ function waitNote(rs) {
 
 /** Add or remove a region from a joined selection ("a+b"). @param {string|undefined} sel @param {string} id */
 function joinRegion(sel, id) {
-  const ids = (sel && sel !== 'mosaic' ? sel.split('+') : []).filter(Boolean);
+  const ids = (sel && sel !== 'mosaic' && !sel.startsWith('all-') ? sel.split('+') : []).filter(Boolean);
   const i = ids.indexOf(id);
   if (i >= 0) { if (ids.length > 1) ids.splice(i, 1); }
   else if (ids.length >= MAX_JOIN) toast(`Up to ${MAX_JOIN} regions can be joined.`);
@@ -1001,7 +1010,10 @@ async function selectDataset(d, region) {
     box.querySelector('.dim').textContent = 'Could not list regions: ' + /** @type {Error} */ (e).message;
     return;
   }
-  selRegion = region && region.split('+').every((id) => regions.some((/** @type {any} */ r) => r.id === id)) ? region : (regions.find((/** @type {any} */ r) => r.ready) || regions[0])?.id;
+  // a whole-program picture is listed apart from its cells, and opens first
+  const whole = regions.find((/** @type {any} */ r) => r.whole);
+  regions = regions.filter((/** @type {any} */ r) => !r.whole);
+  selRegion = region && (region === whole?.id || region.split('+').every((id) => regions.some((/** @type {any} */ r) => r.id === id))) ? region : whole?.id || (regions.find((/** @type {any} */ r) => r.ready) || regions[0])?.id;
   const onSky = regions.some((/** @type {any} */ r) => r.sky?.length);
   sky.show(onSky ? d.id : null, selRegion);
   if (onSky) fetch(`/api/sky/${encodeURIComponent(d.id)}`).then((r) => r.json()).then((j) => { if (pickDs === d) sky.setCells(j.regions); }).catch(() => {});
@@ -1014,22 +1026,31 @@ async function selectDataset(d, region) {
       `<rect data-id="${r.id}" class="${chosen.has(r.id) || selRegion === 'mosaic' ? 'sel' : ''}" x="${r.box[0] * W}" y="${r.box[1] * H}" width="${r.box[2] * W}" height="${r.box[3] * H}"><title>${r.name}</title></rect>
        ${many ? '' : `<text x="${(r.box[0] + r.box[2] / 2) * W}" y="${(r.box[1] + r.box[3] / 2) * H + 3}" text-anchor="middle">${r.id.replace('WFI', '')}</text>`}`).join('');
     const listed = many ? regions.filter((/** @type {any} */ r) => chosen.has(r.id)) : regions;
-    const n = chosen.size;
+    const isWhole = !!whole && selRegion === whole.id;
+    const n = isWhole ? 1 : chosen.size;
     box.innerHTML = `<h3>${d.title}</h3><p>${d.description || ''}</p>
       ${parts.length > 1 && !onSky ? `<svg class="foot-map" viewBox="-2 -2 ${W + 4} ${H + 4}" aria-label="Detector footprint">${rects}</svg>` : ''}
       ${many && !onSky ? '<p class="dim">north up, east left · click a block</p>' : ''}
+      ${whole ? `<ol class="regions whole"><li data-whole="1" class="${isWhole ? 'sel' : ''}" tabindex="0">
+        <span>${esc(whole.name)} <span class="num">${whole.filters.join(' ')}</span></span><span class="num"><span class="ready">ready</span></span></li></ol>
+        <p class="dim">Every cell of the program, shrunk and joined into one picture. Export can download any part of it at full resolution.</p>` : ''}
       <ol class="regions">${listed.map((/** @type {any} */ r) => `<li data-id="${r.id}" class="${chosen.has(r.id) ? 'sel' : ''}" tabindex="0">
         <span>${esc(r.name)} <span class="num">${r.filters.join(' ')}</span></span>
         <span class="num">${r.ready ? '<span class="ready">ready</span>' : r.width ? `${r.width}×${r.height} · ${bytes(r.bytes)}` : r.bytes ? bytes(r.bytes) : ''}</span></li>`).join('')}</ol>
       ${n > 1 ? `<p class="dim">${n} regions, joined into one picture${n > 4 ? ' at lower resolution' : ''}. Shift-click a region to add or drop it.</p>` : onSky && parts.length > 1 ? '<p class="dim">Shift-click to join up to 9 regions into one wider picture.</p>' : ''}
       ${grid3(selRegion, parts) ? `<p><button class="text" id="btnWide">Select the 3 × 3 block around it</button></p>` : ''}
-      <button class="pill go" id="btnDevelop">${n > 1 ? `Develop ${n} regions joined` : 'Develop'}</button>
-      <p class="dim wait">${waitNote(listed.filter((/** @type {any} */ r) => chosen.has(r.id)))}</p>
+      <button class="pill go" id="btnDevelop">${isWhole ? 'Develop the whole program' : n > 1 ? `Develop ${n} regions joined` : 'Develop'}</button>
+      <p class="dim wait">${isWhole ? 'Built on the server ahead of time: opens in a few seconds.' : waitNote(listed.filter((/** @type {any} */ r) => chosen.has(r.id)))}</p>
       <p class="dim" style="margin-top:24px">${d.credit}</p>`;
     box.querySelectorAll('[data-id]').forEach((/** @type {any} */ el) => {
       el.onclick = (/** @type {MouseEvent} */ e) => { selRegion = e.shiftKey || e.metaKey || e.ctrlKey ? joinRegion(selRegion, el.dataset.id) : el.dataset.id; draw(); };
       el.onkeydown = (/** @type {KeyboardEvent} */ e) => { if (e.key === 'Enter') load(d.id, el.dataset.id); };
     });
+    const wl = box.querySelector('[data-whole]');
+    if (wl && whole) {
+      /** @type {HTMLElement} */ (wl).onclick = () => { selRegion = whole.id; draw(); };
+      /** @type {HTMLElement} */ (wl).onkeydown = (/** @type {KeyboardEvent} */ e) => { if (e.key === 'Enter') load(d.id, whole.id); };
+    }
     box.querySelector('#btnDevelop').onclick = () => load(d.id, /** @type {string} */ (selRegion));
     const wide = box.querySelector('#btnWide');
     if (wide) wide.onclick = () => { selRegion = grid3(selRegion, parts); draw(); };
@@ -1087,6 +1108,7 @@ async function openExport() {
   $('#exportSheet').hidden = false;
   const [, , w, h] = frameRect(params).map(Math.round);
   $('#exGo').textContent = `Download ${w} × ${h}`;
+  showFullRes(w, h);
   const box = $('#plates');
   box.textContent = '';
   /** @type {HTMLCanvasElement[]} */ const cvs = [];
@@ -1149,6 +1171,64 @@ async function doExport(bits = 16) {
   download(blob, name);
   toast(`Saved ${name} · ${bytes(blob.size)} · ${((performance.now() - t0) / 1000).toFixed(1)} s`);
 }
+
+// ---------- full resolution, rendered in the browser -------------------------------------
+// A shrunk picture (a whole program, joined cells) can be exported at full
+// resolution: the server answers with a plan (which cells, where they are in
+// NASA's archive) and fullres.js downloads and renders them here. Two clicks:
+// the first shows what it will download, the second starts it.
+
+/** @type {any} */ let fullPlan = null;
+let fullRunning = false;
+
+/** @param {number} w @param {number} h shrunk crop size */
+function showFullRes(w, h) {
+  const box = $('#exFull');
+  const k = info?.fullRes || 0;
+  box.hidden = !k;
+  if (!k || fullRunning) return;
+  fullPlan = null;
+  $('#exFullNote').textContent = `This picture is shrunk ${k} × ${k}. At full resolution the crop is ${(w * k).toLocaleString()} × ${(h * k).toLocaleString()} px. Your browser downloads the sky cells under it from NASA's archive and renders them with this recipe; nothing large goes through our server. Image only, 8-bit PNG. Needs a computer, not a phone.`;
+  $('#exFullGo').textContent = 'Check the size';
+  $('#exFullGo').hidden = false;
+}
+
+async function fullResGo() {
+  if (!info || fullRunning) return;
+  if (!fullPlan) { // first click: ask for the plan, show the size
+    $('#exFullGo').textContent = 'Checking…';
+    const r = await frameFetch(() => `/api/fullres/${encodeURIComponent(info.key)}`, { method: 'POST', body: JSON.stringify(params), headers: { 'Content-Type': 'application/json' } });
+    if (!r || !r.ok) { $('#exFullNote').textContent = r ? await r.text() : 'No connection.'; $('#exFullGo').textContent = 'Check the size'; return; }
+    fullPlan = await r.json();
+    const gb = fullPlan.bytes / 1e9, mins = Math.max(1, Math.round(fullPlan.bytes / 10e6 / 60));
+    $('#exFullNote').textContent = `${fullPlan.crop[2].toLocaleString()} × ${fullPlan.crop[3].toLocaleString()} px from ${fullPlan.cells.length} sky cell${fullPlan.cells.length === 1 ? '' : 's'}: up to ${gb.toFixed(1)} GB from NASA's archive, about ${mins} min at 10 MB/s, plus rendering. Keep this tab open.`;
+    $('#exFullGo').textContent = `Download ${gb.toFixed(1)} GB and render`;
+    return;
+  }
+  const plan = fullPlan, name = `roman_${info.dataset.id}_${info.region.id}_full_${plan.crop[2]}x${plan.crop[3]}.png`;
+  fullRunning = true;
+  $('#exFullGo').hidden = true;
+  $('#exFullRun').hidden = false;
+  const t0 = performance.now();
+  try {
+    const blob = await FullRes.render(plan, params, (f, st) => {
+      /** @type {HTMLProgressElement} */ ($('#exFullBar')).value = f;
+      $('#exFullStage').textContent = st;
+    });
+    download(blob, name);
+    toast(`Saved ${name} · ${bytes(blob.size)} · ${Math.round((performance.now() - t0) / 60000)} min`);
+  } catch (e) {
+    toast('Full resolution stopped: ' + String(/** @type {any} */ (e)?.message || e));
+  } finally {
+    fullRunning = false;
+    fullPlan = null;
+    $('#exFullRun').hidden = true;
+    $('#exFullGo').hidden = false;
+    $('#exFullGo').textContent = 'Check the size';
+  }
+}
+$('#exFullGo').onclick = fullResGo;
+$('#exFullStop').onclick = () => FullRes.cancel();
 
 // drop a picture with a gold edge on the editor to open its recipe
 /** @param {File} f */

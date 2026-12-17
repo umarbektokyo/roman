@@ -184,12 +184,20 @@ type Image struct {
 // Render runs the per-pixel stages over a prepared frame at full resolution.
 // It mirrors the fragment shader in web/gl.js, stage for stage.
 func Render(p *Prepared, par Params) *Image {
+	fx, fy, fw, fh := par.Frame(p.Frame.W, p.Frame.H)
+	return RenderRect(p, par, fx, fy, fw, fh, [4]int{fx, fy, fw, fh})
+}
+
+// RenderRect renders the rectangle (fx, fy, fw, fh) of the frame (inside it)
+// with the vignette centred on vf (x, y, w, h in the same pixels, which may
+// reach beyond the frame): one piece of a bigger picture, as the browser's
+// full-resolution export renders it cell by cell.
+func RenderRect(p *Prepared, par Params, fx, fy, fw, fh int, vf [4]int) *Image {
 	fr := p.Frame
 	W, H := fr.W, fr.H
 	n := len(fr.Channels)
-	fx, fy, fw, fh := par.Frame(W, H)
 	out := &Image{W: fw, H: fh, Pix: make([]float32, 3*fw*fh)}
-	vig := vignetter(par, fx, fy, fw, fh)
+	vig := vignetter(par, vf[0], vf[1], vf[2], vf[3])
 	hues := make([]float64, n)
 	on := make([]bool, n)
 	for i := range n {

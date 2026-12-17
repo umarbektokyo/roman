@@ -44,3 +44,36 @@ func TestDropNegative(t *testing.T) {
 		t.Errorf("dropped %d, artifact %v, low pixel %v", n, pix[500], pix[501])
 	}
 }
+
+// A band one filter did not cover is a real gap: FillCovered leaves it, and
+// still fills a small core inside the other filters' coverage.
+func TestFillCoveredLeavesBands(t *testing.T) {
+	const w, h = 300, 200
+	fr := &Frame{W: w, H: h}
+	for range 3 {
+		pix := make([]float32, w*h)
+		for i := range pix {
+			pix[i] = 5
+		}
+		fr.Channels = append(fr.Channels, Channel{Pix: pix})
+	}
+	nan := float32(math.NaN())
+	b := fr.Channels[0].Pix
+	for y := range h {
+		for x := 200; x < w; x++ {
+			b[y*w+x] = nan // a 100 px band
+		}
+	}
+	for y := 50; y < 56; y++ {
+		for x := 50; x < 56; x++ {
+			b[y*w+x] = nan // a small core
+		}
+	}
+	FillCovered(fr)
+	if v := b[53*w+53]; v != 5 {
+		t.Errorf("core %v, want filled with 5", v)
+	}
+	if v := b[100*w+250]; v == v {
+		t.Errorf("band filled with %v, want left empty", v)
+	}
+}

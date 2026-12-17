@@ -5,6 +5,8 @@ RUN apk add --no-cache ca-certificates
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
+RUN GOOS=js GOARCH=wasm go build -trimpath -ldflags="-s -w" -o web/wasm/fullres.wasm ./cmd/romanwasm \
+ && cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" web/wasm/
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/roman ./cmd/roman && mkdir -p /out/data
 
 FROM scratch

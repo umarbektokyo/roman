@@ -21,9 +21,19 @@ type cellGeom struct {
 	Unit string
 }
 
+// CellGeom is a sky cell plane's size and placement, as stored next to it.
+type CellGeom = cellGeom
+
 // cellPlane returns one filter's science array for a sky cell, from the cache
 // or from MAST (only the tree, the block headers and the data block are read).
 func (m *MAST) cellPlane(ctx context.Context, product string, p Progress) (Channel, cellGeom, error) {
+	return m.plane(ctx, product, p, true)
+}
+
+// plane is cellPlane; with keep false a download is not cached (the
+// whole-program builder only keeps a shrunk copy, and must not push the
+// cells people open out of the cache).
+func (m *MAST) plane(ctx context.Context, product string, p Progress, keep bool) (Channel, cellGeom, error) {
 	var g cellGeom
 	base := strings.TrimSuffix(product, ".asdf")
 	bin, js := filepath.Join(m.Root, "cells", base), filepath.Join(m.Root, "cells", base+".json")
@@ -48,20 +58,46 @@ func (m *MAST) cellPlane(ctx context.Context, product string, p Progress) (Chann
 	if err != nil {
 		return Channel{}, g, err
 	}
+	ch, g, err := ReadCoadd(rf, p)
+	if err != nil {
+		return Channel{}, g, fmt.Errorf("%s: %w", product, err)
+	}
+	pix := ch.Pix
+	if !keep {
+		return ch, g, nil
+	}
+	if err := savePlane(bin, pix); err != nil {
+		return Channel{}, g, err
+	}
+	mj, _ := json.Marshal(g)
+	if err := writeAtomic(js, mj); err != nil {
+		return Channel{}, g, err
+	}
+	return Channel{Unit: g.Unit, Pix: pix}, g, nil
+}
+
+// ReadCoadd reads the science array of a level-3 coadd and its placement,
+// turned so north is up (see turn180). Only the tree, the block headers and
+// the data block are read. The browser's full-resolution export runs this
+// same code (cmd/romanwasm).
+func ReadCoadd(rf *RemoteFile, p Progress) (Channel, CellGeom, error) {
+	var g cellGeom
 	f, err := asdf.Open(rf, rf.Size)
 	if err != nil {
 		return Channel{}, g, err
 	}
 	total := float64(rf.Size)
+	rf.mu.Lock()
 	rf.OnRead = func(n int64) {
 		p(math.Min(0.98, float64(n)/math.Max(1, total/4)), fmt.Sprintf("downloading · %.0f MB", float64(n)/1e6))
 	}
+	rf.mu.Unlock()
 	arr, err := f.ReadArray(mastDataPath)
 	if err != nil {
 		return Channel{}, g, err
 	}
 	if len(arr.Shape) != 2 {
-		return Channel{}, g, fmt.Errorf("%s: data shape %v, want 2-D", product, arr.Shape)
+		return Channel{}, g, fmt.Errorf("data shape %v, want 2-D", arr.Shape)
 	}
 	g.H, g.W = arr.Shape[0], arr.Shape[1]
 	g.Unit = asdf.String(f.Tree, mastUnitPath)
@@ -71,13 +107,6 @@ func (m *MAST) cellPlane(ctx context.Context, product string, p Progress) (Chann
 	}
 	pix := arr.Float32()
 	g.WCS = turn180(pix, g.W, g.H, g.WCS)
-	if err := savePlane(bin, pix); err != nil {
-		return Channel{}, g, err
-	}
-	mj, _ := json.Marshal(g)
-	if err := writeAtomic(js, mj); err != nil {
-		return Channel{}, g, err
-	}
 	return Channel{Unit: g.Unit, Pix: pix}, g, nil
 }
 

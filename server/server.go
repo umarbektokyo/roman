@@ -33,6 +33,7 @@ import (
 
 	"github.com/umarbektokyo/roman/core/color"
 	"github.com/umarbektokyo/roman/core/export"
+	"github.com/umarbektokyo/roman/core/fullres"
 	"github.com/umarbektokyo/roman/core/pipeline"
 	"github.com/umarbektokyo/roman/core/source"
 	"github.com/umarbektokyo/roman/core/wcs"
@@ -150,6 +151,7 @@ type FrameInfo struct {
 	Prestretched bool               `json:"prestretched"`
 	Notes        []string           `json:"notes"`
 	Deepening    bool               `json:"deepening"` // deeper data on the way: Forget lets this frame go when it is ready
+	FullRes      int                `json:"fullRes"`   // K when the frame is shrunk K × K and the browser can export it at full resolution, else 0
 	Moods        []color.Mood       `json:"moods"`
 	Timing       map[string]float64 `json:"timing"`
 }
@@ -198,6 +200,17 @@ func New(sources ...source.Source) *Server {
 		} else {
 			w.Header().Set("Cache-Control", "no-cache")
 		}
+		if name := strings.TrimPrefix(path.Clean(p), "/"); strings.HasSuffix(name, ".wasm") && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			b, err := fs.ReadFile(static, name) // 12 MB, a quarter of that gzipped
+			if err == nil {
+				w.Header().Set("Content-Type", "application/wasm")
+				w.Header().Set("Content-Encoding", "gzip")
+				gz, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
+				gz.Write(b)
+				gz.Close()
+				return
+			}
+		}
 		if name := strings.TrimPrefix(path.Clean(p), "/"); web.Rewritten(name) {
 			b, _ := web.File(name)
 			w.Header().Set("Content-Type", mime.TypeByExtension(path.Ext(name)))
@@ -219,6 +232,7 @@ func New(sources ...source.Source) *Server {
 	s.mux.HandleFunc("GET /api/tile/{key}/{z}/{x}/{y}", s.tile)
 	s.mux.HandleFunc("GET /api/pixel/{key}", s.pixel)
 	s.mux.HandleFunc("POST /api/export/{key}", s.export)
+	s.mux.HandleFunc("POST /api/fullres/{key}", s.fullres)
 	return s
 }
 
@@ -393,7 +407,7 @@ func (s *Server) run(k, ds, rg string, j *job) {
 	}
 	info := FrameInfo{Key: k, Epoch: epoch, Dataset: fr.Dataset, Region: fr.Region, W: fr.W, H: fr.H, Channels: fr.Channels,
 		Stats: p.Stats, Auto: pipeline.Auto(p), TileSize: pipeline.TileSize, Scales: py.Scales, Q8: q8, WCS: fr.WCS,
-		Prestretched: fr.Prestretched, Notes: fr.Notes, Deepening: fr.Pending, Moods: color.Moods,
+		Prestretched: fr.Prestretched, Notes: fr.Notes, Deepening: fr.Pending, Moods: color.Moods, FullRes: fullResK(fr),
 		Timing: map[string]float64{"fetch": ms(t1.Sub(t0)), "prepare": ms(t2.Sub(t1)), "pyramid": ms(t3.Sub(t2))}}
 	if info.Notes == nil {
 		info.Notes = []string{}
@@ -639,6 +653,112 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="roman_%s_%dbit.png"`, filepath.Base(name), bits))
 	w.Write(buf.Bytes())
+}
+
+func fullResK(fr *source.Frame) int {
+	if fr.FullRes == nil || fr.FullRes.K < 2 || fr.WCS == nil {
+		return 0
+	}
+	return fr.FullRes.K
+}
+
+// fullres answers with the plan for exporting the recipe's crop at full
+// resolution in the browser (core/fullres): where each cell under it is in
+// NASA's archive and how to render it like this frame. The server sends
+// no pixels.
+func (s *Server) fullres(w http.ResponseWriter, r *http.Request) {
+	e := s.get(r.PathValue("key"))
+	if e == nil {
+		gone(w)
+		return
+	}
+	fr := e.prep.Frame
+	if fullResK(fr) == 0 {
+		http.Error(w, "this picture is already at full resolution: use the normal export", 400)
+		return
+	}
+	var par pipeline.Params
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&par); err != nil {
+		http.Error(w, "bad params: "+err.Error(), 400)
+		return
+	}
+	if len(par.Channels) != len(fr.Channels) {
+		http.Error(w, "params do not match this frame's channels", 400)
+		return
+	}
+	plan, regions := fullResPlan(fr, e.prep.Stats, par)
+	if err := fullres.Check(plan.Crop[2], plan.Crop[3]); err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	cells, err := s.reg.FullResCells(ctx, fr.Dataset.ID, regions, plan.Filters)
+	if err != nil {
+		httpErr(w, err)
+		return
+	}
+	plan.Cells = overlapping(plan, cells)
+	for _, c := range plan.Cells {
+		for _, f := range c.Files {
+			// only the science array is read: about a quarter of a coadd file
+			// (M13 249p38x29y64 F087: 115 of 505 MB)
+			plan.Bytes += f.Size / 4
+		}
+	}
+	recipe, _ := json.Marshal(par)
+	plan.Meta = map[string]string{
+		"Title":      fr.Dataset.Title + " - " + fr.Region.Name + " (full resolution)",
+		"Credit":     fr.Dataset.Credit,
+		"Source":     fmt.Sprintf("dataset %s, region %s, filters %s; full resolution: %d sky cells read from NASA's archive (MAST) in the browser", fr.Dataset.ID, fr.Region.ID, strings.Join(fr.Region.Filters, " "), len(plan.Cells)),
+		"Software":   "roman (github.com/umarbektokyo/roman)",
+		"Comment":    fmt.Sprintf("Filters mapped to colors by wavelength (shortest = blue). Processing recipe in 'Recipe', for the picture shrunk %d x %d; rendered here at full resolution.", plan.K, plan.K),
+		"Recipe":     string(recipe),
+		"Resolution": "full",
+	}
+	t := plan.WCS.Shift(float64(plan.Crop[0]), float64(plan.Crop[1]))
+	b, _ := json.Marshal(t.FITSCards())
+	plan.Meta["WCS"] = string(b)
+	writeJSON(w, plan)
+}
+
+// fullResPlan maps a shrunk frame's crop, WCS and background planes to full
+// resolution: shrunk pixel x covers full-resolution pixels x·K … x·K+K−1, so
+// its centre is x·K + (K−1)/2.
+func fullResPlan(fr *source.Frame, stats []pipeline.Stats, par pipeline.Params) (fullres.Plan, []string) {
+	k := fr.FullRes.K
+	x0, y0, fw, fh := par.Frame(fr.W, fr.H)
+	plan := fullres.Plan{K: k, Crop: [4]int{x0 * k, y0 * k, fw * k, fh * k}}
+	half := float64(k-1) / 2
+	t := *fr.WCS
+	t.CRPix = [2]float64{t.CRPix[0]*float64(k) + half, t.CRPix[1]*float64(k) + half}
+	for i := range 2 {
+		for j := range 2 {
+			t.CD[i][j] /= float64(k)
+		}
+	}
+	plan.WCS = &t
+	for i, ch := range fr.Channels {
+		plan.Filters = append(plan.Filters, ch.Filter)
+		b := stats[i].Background
+		kf := float64(k)
+		plan.Background = append(plan.Background, [3]float64{b[0] - (b[1]+b[2])*half/kf, b[1] / kf, b[2] / kf})
+	}
+	return plan, fr.FullRes.Regions
+}
+
+// overlapping keeps the cells that reach into the plan's crop.
+func overlapping(plan fullres.Plan, cells []source.FullResCell) []source.FullResCell {
+	out := []source.FullResCell{}
+	cr := plan.Crop
+	for _, c := range cells {
+		ox := int(math.Round(plan.WCS.CRPix[0] - c.CRPix[0]))
+		oy := int(math.Round(plan.WCS.CRPix[1] - c.CRPix[1]))
+		if ox < cr[0]+cr[2] && ox+c.W > cr[0] && oy < cr[1]+cr[3] && oy+c.H > cr[1] {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // gone answers for a frame the server no longer holds. A 410 is cacheable by

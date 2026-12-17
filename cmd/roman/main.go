@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log"
@@ -54,6 +55,10 @@ func main() {
 	}
 	srv := server.New(sources...)
 	mast.OnDeeper = srv.Forget
+	if ids := wholeIDs(os.Getenv("ROMAN_WHOLE")); len(ids) > 0 {
+		log.Printf("building whole-program mosaics in the background: %s", strings.Join(ids, ", "))
+		go mast.BuildWhole(context.Background(), ids)
+	}
 	if os.Getenv("GOMEMLIMIT") == "" {
 		// A soft limit, so the runtime collects before the heap grows to
 		// twice what it holds. Frames get the budget; loading an 8-filter
@@ -111,4 +116,27 @@ func envOr(k, def string) string {
 		return v
 	}
 	return def
+}
+
+// wholeIDs reads ROMAN_WHOLE: "all", or dataset IDs separated by commas
+// (built in source.WholeOrder, whatever order they are given in).
+func wholeIDs(v string) []string {
+	v = strings.TrimSpace(v)
+	if v == "" || v == "off" || v == "0" {
+		return nil
+	}
+	if v == "all" || v == "1" {
+		return source.WholeOrder
+	}
+	want := map[string]bool{}
+	for _, id := range strings.Split(v, ",") {
+		want[strings.TrimSpace(id)] = true
+	}
+	var out []string
+	for _, id := range source.WholeOrder {
+		if want[id] {
+			out = append(out, id)
+		}
+	}
+	return out
 }

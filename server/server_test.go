@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/umarbektokyo/roman/core/pipeline"
 	"github.com/umarbektokyo/roman/core/source"
 	"github.com/umarbektokyo/roman/core/synth"
+	"github.com/umarbektokyo/roman/core/wcs"
 )
 
 // Full API round trip: list → load (SSE) → tile → pixel → export.
@@ -155,5 +157,42 @@ func TestForgetRegion(t *testing.T) {
 	slices.Sort(got)
 	if strings.Join(got, " ") != "roman-lmc~ab roman-orion~b" {
 		t.Fatal(got)
+	}
+}
+
+// The full-resolution plan of a shrunk frame: crop, reference pixel and
+// background plane scaled from shrunk to full-resolution pixels.
+func TestFullResPlan(t *testing.T) {
+	const k = 4
+	fr := &source.Frame{W: 100, H: 80, FullRes: &source.FullRes{K: k, Regions: []string{"a", "b"}},
+		WCS:      &wcs.TAN{CRPix: [2]float64{10, 20}, CD: [2][2]float64{{-4e-5, 0}, {0, 4e-5}}},
+		Channels: []source.Channel{{Filter: "F087"}}}
+	stats := []pipeline.Stats{{Background: [3]float64{5, 0.4, -0.2}}}
+	crop := [4]float64{10, 5, 30, 20}
+	plan, regions := fullResPlan(fr, stats, pipeline.Params{Crop: &crop})
+	if plan.Crop != [4]int{40, 20, 120, 80} || len(regions) != 2 {
+		t.Fatalf("crop %v regions %v", plan.Crop, regions)
+	}
+	// shrunk pixel (x, y) is the mean of full-res pixels x·k+i: the plane at
+	// its centre must equal the shrunk plane there
+	for _, p := range [][2]float64{{0, 0}, {13, 7}} {
+		b, f := stats[0].Background, plan.Background[0]
+		X, Y := p[0]*k+(k-1)/2.0, p[1]*k+(k-1)/2.0
+		if got, want := f[0]+f[1]*X+f[2]*Y, b[0]+b[1]*p[0]+b[2]*p[1]; math.Abs(got-want) > 1e-9 {
+			t.Fatalf("plane at %v: %v, want %v", p, got, want)
+		}
+		// and the same sky position
+		ra1, de1 := fr.WCS.PixToWorld(p[0], p[1])
+		ra2, de2 := plan.WCS.PixToWorld(X, Y)
+		if math.Abs(ra1-ra2) > 1e-9 || math.Abs(de1-de2) > 1e-9 {
+			t.Fatalf("sky at %v differs", p)
+		}
+	}
+	cells := []source.FullResCell{
+		{ID: "in", W: 50, H: 50, CRPix: [2]float64{plan.WCS.CRPix[0] - 30, plan.WCS.CRPix[1] - 10}},
+		{ID: "out", W: 50, H: 50, CRPix: [2]float64{plan.WCS.CRPix[0] - 170, plan.WCS.CRPix[1]}},
+	}
+	if got := overlapping(plan, cells); len(got) != 1 || got[0].ID != "in" {
+		t.Fatalf("overlapping %v", got)
 	}
 }

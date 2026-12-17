@@ -12,7 +12,7 @@ import (
 
 // FS is the frontend: plain ES modules, no build step.
 //
-//go:embed *.html *.css *.js *.svg *.png *.jpg *.webmanifest fonts
+//go:embed *.html *.css *.js *.svg *.png *.jpg *.webmanifest fonts wasm
 var FS embed.FS
 
 // Version changes whenever any frontend file changes. Pages and modules

@@ -39,6 +39,7 @@ To try press images: put PNG/JPEG files in `data/images/`, optionally with a `<f
 | | `DEMO` | (off) | `1` adds the synthetic and OpenUniverse demo datasets |
 | | `ROMAN_MEMORY_GB` | 1 | memory for opened patches of sky, kept as float16 zoom levels: a 5-filter cell needs about 0.35 GB, an 8-filter one about 0.55 GB (twice that with the star control on). The process also gets a soft Go memory limit of this plus 1 GB (set `GOMEMLIMIT` to override) |
 | | `ROMAN_MAX_VISITS` | 4 | visits stacked per filter (1–8). A sky cell is often observed several times; stacking the longest few gives a deeper, less noisy picture. The picture opens from the longest visit first and gets deeper by itself once the stack is ready. `1` turns stacking off |
+| | `ROMAN_WHOLE` | off | whole-program mosaics to build in the background: `all` or dataset IDs (`roman-m13,roman-orion`). Built small programs first, the Galactic bulge last; the builder steps aside whenever someone downloads a cell. It downloads every cell once (about 1.3 TB for all seven at the server's 8 MB/s, two days or so) and keeps only a shrunk copy (a few GB in `data/mast/whole/`) |
 | | `ROMAN_CACHE_GB` | 20 | disk for downloaded Roman data in `data/mast/cells/` (about 50 MB per filter, so roughly 80 five-filter cells). Past it, the least recently opened cells are deleted after each download |
 | | `ROMAN_CONTACT` | (empty) | privacy contact (an email address), shown on /privacy. Required before opening sign-ups to the public |
 | | `ROMAN_OPERATOR` | (empty) | who runs the site, shown on /privacy |
@@ -94,6 +95,7 @@ Export and gallery posts: the same recipe runs through core/pipeline.Render on t
 | `GET /api/load?dataset=&region=` | server-sent events: `progress` … `ready` (FrameInfo) or `fail` |
 | `GET /api/tile/{key}/{z}/{x}/{y}` | float16 tile, gzip; `?q=8` for 8-bit asinh-coded; `?layer=s` for the starless layer |
 | `GET /api/pixel/{key}?x=&y=` | raw and calibrated values per filter, RA/Dec |
+| `POST /api/fullres/{key}` | body: recipe JSON → the plan for exporting the recipe's crop of a shrunk picture at full resolution in the browser: crop, full-resolution WCS and background planes, and the archive URL and size of each cell's files. 400 past 20000 px wide or 400 megapixels |
 | `POST /api/export/{key}?bits=16\|8` | body: recipe JSON → PNG. `?plate=1`: body `{params, plate (PNG, base64), x, y, style}` mounts the image on the plate. `?max=N` shrinks (previews). |
 | `GET /api/me` · `POST /api/signup\|login\|logout\|password\|profile` | account; `profile` sets `{name, bio}` |
 | `GET /api/feed?sort=new\|top\|following&user=&target=&q=&offset=&limit=` | the feed, `{posts, next, targets}`; `target` is a dataset id or `sim`, `q` keeps posts whose title, author, target or place contain every word, `targets` counts the matching posts per target |
@@ -109,6 +111,8 @@ Checked 2026-12-06: MAST holds 647,239 public Roman observations from commission
 - `image` adapter: **works**. Tested on our own PNG only.
 - `asdf` adapter: **works on our synthetic files and on files written by the Python `asdf` library.** Not yet run on a real Roman file. Real `gwcs` WCS isn't evaluated. lz4 compression isn't supported.
 - `mast` adapter: **works on real files.** Lists the real commissioning programs and their level-3 sky cells, and reads `_coadd.asdf` (lz4, `meta.wcsinfo`). See DATA_NOTES for what was verified.
+- **Whole programs** (`ROMAN_WHOLE`): the server builds each program once, in the background, from every sky cell of its largest projection region (Orion: 570 cells, 14 gigapixels at full resolution). Each cell is downloaded (the longest visit per filter, or a stack already on disk), cleaned like any cell, shrunk K × K on a grid shared by the region (K so the whole fits about 40 megapixels: 9 for M13, 20 for Orion) and only the shrunk planes are kept. Filters are the most that 90 % of the cells all have (in M13 all 8 filters cover only 58 of 120 cells; a pixel missing a filter is a gap), and the few cells missing one are left out. The picker lists "Whole program" once a cell is built; an open whole picture fills in by itself every few minutes. Cells nearest the middle are built first.
+- **Full resolution in the browser:** Export on a shrunk picture (a whole program, or two or more joined cells) offers the crop at full resolution. The server only sends a plan (`/api/fullres`); the page loads `web/wasm/fullres.wasm` (the server's own Go code, `core/fullres` via `cmd/romanwasm`, 3 MB gzipped), downloads each cell under the crop straight from MAST's public S3 bucket (it allows range reads from any page) over the person's own connection, cleans and prepares it as the server would, renders it with the recipe (vignette centred on the whole crop) and writes an 8-bit PNG in pieces, one row of cells at a time. Where cells overlap, each pixel comes from the cell whose centre is nearest. Denoise and star removal use the noise measured on the first cell for all of them. It uses each cell's longest visit, not the server's stacks. Up to 20000 px wide and 400 megapixels; a laptop handles it, a phone does not.
 - **Joining cells:** shift-click up to 9 neighbouring cells (or "Select the 3 × 3 block around it"). Past about 40 megapixels each cell is binned as it arrives, on a grid shared by all of them, so only one full-size cell is in memory at a time.
 - The picker hides cells more than 8° from the middle of their program (program 1083 has a stray group far from Orion). They still open by link.
 
@@ -120,6 +124,7 @@ Checked 2026-12-06: MAST holds 647,239 public Roman observations from commission
 | `data/social/img/` | rendered post images | yes (they can't be re-rendered once the source frame changes) |
 | `data/social/session.key` | generated cookie key, if `ROMAN_SESSION_KEY` is unset | yes, or logins reset |
 | `data/mast/` | MAST program lists and downloaded planes (`cells/*.f16`) | no (downloaded again on demand) |
+| `data/mast/whole/` | shrunk cells of whole-program mosaics (`<proposal>_k<K>/`) | no, but rebuilding downloads every cell again (days) |
 | `data/openuniverse/` | download cache | no |
 | `data/synth/` | generated demo data | no (`make synth`) |
 | `data/images/`, `data/asdf/` | your own inputs | yours |
@@ -132,12 +137,13 @@ Downloaded planes are cached as `.f16`, our own format: `RF16`, a float32 power-
 |---|---|
 | `cmd/roman` | the binary: server + embedded UI |
 | `core/asdf` · `core/fits` | ASDF reader/writer · FITS header and plane reader |
-| `core/source` | `Source` interface, registry, adapters: `mast.go`, `openuniverse.go`, `synthetic.go`, `asdfdir.go`, `image.go`; download cache `planecache.go` |
+| `core/source` | `Source` interface, registry, adapters: `mast.go` (+ `mast_stack.go` visit stacking, `mast_whole.go` whole-program mosaics), `openuniverse.go`, `synthetic.go`, `asdfdir.go`, `image.go`; download cache `planecache.go` |
 | `core/synth` | synthetic sky generator |
 | `core/pipeline` | prepare, auto params, reference render, star removal, float16 zoom levels and tiles |
 | `core/half` | float32 ↔ binary16 |
 | `core/color` · `core/wcs` | filter wavelengths and hues · TAN/STG projections |
-| `core/export` | PNG with text chunks, JPEG, mounting on a plate |
+| `core/export` | PNG with text chunks (also streamed row by row), JPEG, mounting on a plate |
+| `core/fullres` · `cmd/romanwasm` | full-resolution export of a shrunk picture, cell by cell · its WebAssembly build for the browser (`make wasm`, built into `web/wasm/`) |
 | `server` | data API, tiles, exports |
 | `social` | accounts, sessions, posts, likes, gallery pages |
 | `web` | `index.html` + `app.js` (editor), `gl.js` (renderer + shader), `intro.js`, `plate.js` (export plates), `skymap.js`, `feed.html` + `feed.js` (gallery), `tokens.css`, icons and manifest |

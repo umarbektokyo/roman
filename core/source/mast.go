@@ -14,11 +14,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/umarbektokyo/roman/core/color"
@@ -53,6 +55,14 @@ type MAST struct {
 	dl        chan struct{}
 	fileMu    sync.Map // product name → *sync.Mutex: one download per file
 	upgrading sync.Map // cell ID → true while its stacks are built in the background
+
+	// whole-program mosaics (mast_whole.go)
+	wholeMu    sync.Mutex
+	wholeIDs   []string           // datasets being built
+	wholeCount map[string]int     // cells built, by directory
+	wholeStop  context.CancelFunc // stops the cell being built
+	userDL     atomic.Int64       // downloads someone is waiting for
+	refs       sync.Map           // product → RemoteRef
 }
 
 // trim keeps the plane cache under CacheBytes, never removing cell c.
@@ -397,6 +407,9 @@ func (m *MAST) ListRegions(ctx context.Context, id string) ([]Region, error) {
 		out = append(out, Region{ID: c.ID, Name: cellName(c.ID), Filters: c.Filters, Sky: c.Sky,
 			Box: [4]float64{0, 0, 1, 1}, Bytes: m.downloadBytes(c), Ready: m.cached(c)})
 	}
+	if r, ok := m.wholeRegion(p, ix); ok {
+		out = append(out, r)
+	}
 	return out, nil
 }
 
@@ -491,6 +504,9 @@ func (m *MAST) Fetch(ctx context.Context, id, regionID string, p Progress) (*Fra
 	if err != nil {
 		return nil, err
 	}
+	if strings.HasPrefix(regionID, wholePrefix) {
+		return m.fetchWhole(prog, ix, regionID, p)
+	}
 	c := ix.byID[regionID]
 	if c == nil || len(c.Filters) < minFilters {
 		return nil, ErrNotFound
@@ -501,6 +517,7 @@ func (m *MAST) Fetch(ctx context.Context, id, regionID string, p Progress) (*Fra
 		if m.CacheBytes > 0 {
 			defer m.trim(c) // after the download, keeping this cell
 		}
+		defer m.userDownload()() // the whole-program builder steps aside
 		m.dlOnce.Do(func() { m.dl = make(chan struct{}, maxDownloads) })
 		select {
 		case m.dl <- struct{}{}:
@@ -568,16 +585,7 @@ func (m *MAST) Fetch(ctx context.Context, id, regionID string, p Progress) (*Fra
 		fr.Channels = append(fr.Channels, ch)
 	}
 	fr.Region.Width, fr.Region.Height = fr.W, fr.H
-	for _, ch := range fr.Channels {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			DropNegative(ch.Pix, 20)            // artifacts beside saturated stars
-			FillHoles(ch.Pix, fr.W, fr.H, 2000) // saturated star cores
-		}()
-	}
-	wg.Wait()
-	FillCovered(fr) // cores that run into a gap in one filter
+	CleanCell(fr)
 	if !CropToData(fr) {
 		return nil, fmt.Errorf("sky cell %s has no data in these filters", c.ID)
 	}
@@ -645,6 +653,18 @@ const (
 
 const remotePage = 1 << 20
 
+// NewRemoteFile reads a file at a fixed URL whose size is known. The
+// browser's full-resolution export uses it: MAST's public S3 bucket allows
+// range reads from any page, but does not let a page read Content-Range, so
+// the server passes the size along.
+func NewRemoteFile(url string, size int64, client *http.Client) *RemoteFile {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	return &RemoteFile{Size: size, client: client, url: url, pages: map[int64][]byte{},
+		resolve: func() (string, error) { return url, nil }}
+}
+
 // OpenRemote resolves name and reads its size.
 func (m *MAST) OpenRemote(ctx context.Context, name string) (*RemoteFile, error) {
 	rf := &RemoteFile{client: m.client(), pages: map[int64][]byte{},
@@ -702,7 +722,9 @@ func (rf *RemoteFile) getOnce(from, to int64) ([]byte, int64, error) {
 			req.Host = req.URL.Hostname()
 		}
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", from, to))
-		req.Header.Set("User-Agent", "roman-photo/1")
+		if runtime.GOOS != "js" { // in a browser it would ask S3 for a header it does not allow
+			req.Header.Set("User-Agent", "roman-photo/1")
+		}
 		resp, err := rf.client.Do(req)
 		if err != nil {
 			return nil, 0, err

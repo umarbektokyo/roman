@@ -46,6 +46,8 @@ type Region struct {
 	// Ready means the data is already on this server, so it opens in seconds
 	// instead of downloading first.
 	Ready bool `json:"ready,omitempty"`
+	// Whole marks a picture of a whole program (many regions, shrunk).
+	Whole bool `json:"whole,omitempty"`
 }
 
 // Corners returns the sky outline of a w × h image with this WCS.
@@ -84,6 +86,59 @@ type Frame struct {
 	// Pending: deeper data for this frame is being prepared (visits being
 	// stacked). The source calls its OnDeeper hook when it is ready.
 	Pending bool `json:"pending"`
+	// FullRes is set when the frame was shrunk to fit (see FullRes).
+	FullRes *FullRes `json:"-"`
+}
+
+// FullRes says a frame was shrunk to fit: K × K pixels became one. Regions
+// are the parts it was made from, which a FullResSource can describe so a
+// browser can fetch them itself and render them at full resolution.
+type FullRes struct {
+	K       int
+	Regions []string
+}
+
+// FullResSource is a source whose regions a browser can download straight
+// from the archive (see core/fullres).
+type FullResSource interface {
+	FullResCells(ctx context.Context, datasetID string, regions, filters []string) ([]FullResCell, error)
+}
+
+// FullResCell is one region at full resolution: its size and reference pixel
+// in the frame's projection, and where each filter's file is.
+type FullResCell struct {
+	ID    string               `json:"id"`
+	W     int                  `json:"w"`
+	H     int                  `json:"h"`
+	CRPix [2]float64           `json:"crpix"`
+	Files map[string]RemoteRef `json:"files"` // by filter
+	// Offset is subtracted from each filter after CleanCell: the sky level
+	// that matched the cell to its neighbours in a whole-program mosaic.
+	Offset map[string]float64 `json:"offset,omitempty"`
+}
+
+// RemoteRef is a file a browser may read with range requests.
+type RemoteRef struct {
+	URL  string `json:"url"`
+	Size int64  `json:"size"`
+}
+
+// CleanCell removes what a sky cell coadd gets wrong at bright stars, before
+// anything else sees it: dark artifacts beside saturated stars and the holes
+// of their cores. The server and the browser's full-resolution export both
+// run it.
+func CleanCell(fr *Frame) {
+	var wg sync.WaitGroup
+	for _, ch := range fr.Channels {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			DropNegative(ch.Pix, 20)            // artifacts beside saturated stars
+			FillHoles(ch.Pix, fr.W, fr.H, 2000) // saturated star cores
+		}()
+	}
+	wg.Wait()
+	FillCovered(fr) // cores that run into a gap in one filter
 }
 
 // Progress reports fetch progress: fraction in [0,1] and a short stage label.
@@ -170,6 +225,19 @@ func (r *Registry) ListRegions(ctx context.Context, id string) ([]Region, error)
 	return s.ListRegions(ctx, id)
 }
 
+// FullResCells delegates to the owning source, if it can describe its files.
+func (r *Registry) FullResCells(ctx context.Context, id string, regions, filters []string) ([]FullResCell, error) {
+	s, err := r.find(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	fs, ok := s.(FullResSource)
+	if !ok {
+		return nil, errors.New("this data cannot be downloaded at full resolution in the browser")
+	}
+	return fs.FullResCells(ctx, id, regions, filters)
+}
+
 // Fetch delegates to the owning source.
 func (r *Registry) Fetch(ctx context.Context, id, region string, p Progress) (*Frame, error) {
 	s, err := r.find(ctx, id)
@@ -185,6 +253,11 @@ func (r *Registry) Fetch(ctx context.Context, id, region string, p Progress) (*F
 	}
 	if len(parts) > MaxCells {
 		return nil, fmt.Errorf("at most %d regions at once", MaxCells)
+	}
+	for _, g := range parts {
+		if strings.HasPrefix(g, wholePrefix) {
+			return nil, errors.New("a whole program cannot be joined with other regions")
+		}
 	}
 	frames := make([]*Frame, len(parts))
 	n := float64(len(parts))
@@ -215,6 +288,9 @@ func (r *Registry) Fetch(ctx context.Context, id, region string, p Progress) (*F
 	if err == nil {
 		for _, fr := range frames {
 			out.Pending = out.Pending || fr.Pending
+		}
+		if k > 1 {
+			out.FullRes = &FullRes{K: k, Regions: parts}
 		}
 	}
 	return out, err
@@ -327,7 +403,10 @@ func FillHoles(pix []float32, w, h, maxArea int) int {
 // FillCovered fills a channel's empty pixels wherever at least half of the
 // other channels have data, growing inward from the hole's edge with the
 // brightest neighbour. It finishes what FillHoles cannot: a saturated core in
-// one filter that runs into a coverage gap. Pixels no filter covers stay empty.
+// one filter that runs into a coverage gap. Only holes up to coveredMax
+// pixels are filled: a band one filter did not cover (common at the edge of
+// a cell) is a real gap, and filling it would make up data (and took
+// minutes on such cells). Pixels no filter covers stay empty.
 func FillCovered(fr *Frame) {
 	w, h, n := fr.W, fr.H, len(fr.Channels)
 	ok := func(v float32) bool { return v == v && v != 0 }
@@ -339,15 +418,45 @@ func FillCovered(fr *Frame) {
 			}
 		}
 	}
+	mark := make([]bool, w*h)
+	var stack, comp []int
 	for _, c := range fr.Channels {
-		todo := []int{}
-		for i, v := range c.Pix {
-			if !ok(v) && int(cov[i])*2 >= n {
-				todo = append(todo, i)
+		hole := func(i int) bool { return !ok(c.Pix[i]) && int(cov[i])*2 >= n }
+		clear(mark)
+		var todo []int
+		for start := range c.Pix {
+			if mark[start] || !hole(start) {
+				continue
+			}
+			// one hole, 4-connected; kept only if small
+			comp, stack = comp[:0], append(stack[:0], start)
+			mark[start] = true
+			big := false
+			for len(stack) > 0 {
+				i := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				if !big {
+					comp = append(comp, i)
+					big = len(comp) > coveredMax
+				}
+				x, y := i%w, i/w
+				for _, d := range [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+					nx, ny := x+d[0], y+d[1]
+					if nx >= 0 && ny >= 0 && nx < w && ny < h {
+						if j := ny*w + nx; !mark[j] && hole(j) {
+							mark[j] = true
+							stack = append(stack, j)
+						}
+					}
+				}
+			}
+			if !big {
+				todo = append(todo, comp...)
 			}
 		}
 		for pass := 0; pass < 400 && len(todo) > 0; pass++ {
-			next, set := todo[:0], map[int]float32{}
+			var next, set []int
+			var val []float32
 			for _, i := range todo {
 				x, y := i%w, i/w
 				best := float32(0)
@@ -358,7 +467,7 @@ func FillCovered(fr *Frame) {
 					}
 				}
 				if best > 0 {
-					set[i] = best
+					set, val = append(set, i), append(val, best)
 				} else {
 					next = append(next, i)
 				}
@@ -366,13 +475,17 @@ func FillCovered(fr *Frame) {
 			if len(set) == 0 {
 				break
 			}
-			for i, v := range set {
-				c.Pix[i] = v
+			for k, i := range set {
+				c.Pix[i] = val[k]
 			}
 			todo = next
 		}
 	}
 }
+
+// coveredMax is the largest hole FillCovered fills (a saturated star core
+// is up to a few hundred pixels).
+const coveredMax = 5000
 
 // DropNegative marks pixels far below the sky as empty (NaN), so the hole
 // filling repairs them. Real Roman coadds carry large negative artifacts beside
